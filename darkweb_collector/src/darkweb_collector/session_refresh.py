@@ -45,6 +45,7 @@ DEFAULT_POLL_SECONDS = 600.0
 DEFAULT_FAILURE_COOLDOWN_SECONDS = 30 * 60
 DEFAULT_LOGIN_TIMEOUT_SECONDS = 240.0
 HUMAN_COOLDOWN_SECONDS = 6 * 3600
+BLOCKED_COOLDOWN_SECONDS = 2 * 3600
 _FRESH_STATUSES = frozenset({"valid", "expiring"})
 
 
@@ -171,7 +172,14 @@ def cycle_status(*, now: float | None = None) -> dict[str, Any]:
 
 
 def _sites_to_consider() -> list[str]:
-    names = set(login_broker.configured_sites())
+    # Every site the console knows about: a session imported by hand has no
+    # credentials, but it must still show up in the schedule (so an expired one
+    # is visible instead of silently disappearing).
+    try:
+        names = {str(item.get("site_name") or "") for item in login_broker.status_all()}
+    except Exception:  # pragma: no cover - status_all is defensive itself
+        names = set(login_broker.configured_sites())
+    names.discard("")
     names.update(login_broker.busy_sites())
     return sorted(names)
 
@@ -286,10 +294,15 @@ def refresh_site(
         payload = {"site_name": site_name, "ok": False, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"}
     ok = bool(payload.get("ok"))
     needs_human = bool(payload.get("needs_human"))
+    blocked = str(payload.get("status") or "") == "blocked"
     if ok:
         cooldown = max(60.0, refresh_after_seconds() * 0.75)
     elif needs_human:
         cooldown = HUMAN_COOLDOWN_SECONDS
+    elif blocked:
+        # The edge is refusing this egress outright (Cloudflare 1020 and
+        # friends); retrying every half hour only burns budget.
+        cooldown = max(failure_cooldown_seconds(), BLOCKED_COOLDOWN_SECONDS)
     else:
         cooldown = failure_cooldown_seconds()
     _update_entry(

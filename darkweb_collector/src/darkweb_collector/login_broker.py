@@ -99,10 +99,12 @@ CAPPED_PROTECTIONS = frozenset({"cloudflare", "ddos-guard", "akamai", "incapsula
 class LoginError(RuntimeError):
     """A login attempt could not produce a usable session."""
 
-    def __init__(self, message: str, *, step: str = "", needs_human: bool = False) -> None:
+    def __init__(self, message: str, *, step: str = "", needs_human: bool = False,
+                 blocked: bool = False) -> None:
         super().__init__(message)
         self.step = step
         self.needs_human = needs_human
+        self.blocked = blocked
 
 
 @dataclass(frozen=True)
@@ -296,7 +298,8 @@ _CAPTCHA_PROBE = """
 () => {
   const selectors = ['input[name*=captcha i]', 'img[src*=captcha i]', 'div.g-recaptcha', 'div.h-captcha',
                      'iframe[src*=recaptcha]', 'iframe[src*=hcaptcha]', 'div[class*=cf-turnstile]',
-                     'altcha-widget', 'div[class*=altcha]'];
+                     'altcha-widget', 'div[class*=altcha]', 'input[name=pc_solution]', 'input[name=pc_token]',
+                     '.pcboard', '#pc1w', 'input[name*=pow i]'];
   const hits = selectors.filter((selector) => document.querySelector(selector));
   // Proof-of-work widgets (spear.st "pick a tile", cracked.st variants) do not
   // expose a stable selector, so match their prompt text as well.
@@ -415,6 +418,20 @@ def _visible_locator(page, selector: str):
         except Exception:  # pragma: no cover - detached between calls
             continue
     return None
+
+
+def _blocked_marker(page) -> str:
+    """Return the edge's block phrase when the page is a hard WAF denial."""
+
+    try:
+        text = (page.inner_text("body") or "").lower()
+    except Exception:  # pragma: no cover - page may be navigating
+        return ""
+    for marker in ("you have been blocked", "error 1020", "access denied",
+                   "attention required", "unable to access"):
+        if marker in text:
+            return marker
+    return ""
 
 
 def _await_login_form(page, credentials: Credentials, *, profile, deadline: float) -> None:
@@ -572,6 +589,9 @@ def _login_with_playwright(credentials: Credentials, *, login_url: str, probe_ur
                 page.goto(login_url, timeout=timeout_seconds * 1000, wait_until="domcontentloaded")
             except PlaywrightTimeoutError as exc:
                 raise LoginError(f"login entry point did not load: {login_url}", step="navigate") from exc
+            marker = _blocked_marker(page)
+            if marker:
+                raise LoginError(f"the edge refused this browser ({marker})", step="navigate", blocked=True)
             _await_login_form(page, credentials, profile=profile,
                               deadline=time.monotonic() + timeout_seconds)
             captcha = page.evaluate(_CAPTCHA_PROBE)
@@ -605,6 +625,16 @@ def _login_with_playwright(credentials: Credentials, *, login_url: str, probe_ur
                 logger.debug("login submit produced no navigation for %s", credentials.site_name)
             success_selector = _default_selector(credentials, "success_selector")
             if not _wait_for_login(page, credentials, success_selector, timeout_ms=15000):
+                # A puzzle that only appears after the first interaction would
+                # otherwise be reported as a plain failure and retried forever.
+                late_captcha = page.evaluate(_CAPTCHA_PROBE)
+                if late_captcha:
+                    raise LoginError(f"login page asks for {', '.join(late_captcha)}",
+                                     step="captcha", needs_human=True)
+                late_marker = _blocked_marker(page)
+                if late_marker:
+                    raise LoginError(f"the edge refused this browser ({late_marker})",
+                                     step="navigate", blocked=True)
                 body = ""
                 try:
                     body = page.inner_text("body")[:400]
@@ -672,7 +702,8 @@ def login(site_name: str, *, config=None, headless: bool = True, timeout_seconds
     except LoginError as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         logger.warning("login site=%s failed step=%s needs_human=%s detail=%s", site_name, exc.step, exc.needs_human, exc)
-        return LoginReport(site_name, False, "needs_human" if exc.needs_human else "failed", exc.step, str(exc),
+        status = "needs_human" if exc.needs_human else ("blocked" if exc.blocked else "failed")
+        return LoginReport(site_name, False, status, exc.step, str(exc),
                            exc.needs_human, elapsed, 0, str(state_path))
     except Exception as exc:  # pragma: no cover - browser failures are environmental
         elapsed = int((time.monotonic() - started) * 1000)
