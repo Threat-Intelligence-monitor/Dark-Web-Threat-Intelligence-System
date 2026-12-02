@@ -14,6 +14,11 @@ by an automated browser (captcha, challenge, drag puzzle) come back as
 ``needs_human``; the loop records that and stops retrying for a few hours so the
 collector never spends its request budget fighting a wall.
 
+Every attempt runs in its own thread with a hard deadline: a browser that hangs
+inside Playwright must not stop the clock.  The loop also leaves a heartbeat in
+its state file, so an operator can tell "nothing needed renewing" from "the
+clock died" without reading logs.
+
 Nothing here touches the database or the crawl queue: the only state is one JSON
 file next to the other access-bypass state, and the only side effect is the
 session file the collector already knows how to use.
@@ -38,6 +43,7 @@ STATE_FILENAME = "session-refresh.json"
 DEFAULT_REFRESH_AFTER_SECONDS = 4 * 3600
 DEFAULT_POLL_SECONDS = 600.0
 DEFAULT_FAILURE_COOLDOWN_SECONDS = 30 * 60
+DEFAULT_LOGIN_TIMEOUT_SECONDS = 240.0
 HUMAN_COOLDOWN_SECONDS = 6 * 3600
 _FRESH_STATUSES = frozenset({"valid", "expiring"})
 
@@ -66,11 +72,15 @@ def failure_cooldown_seconds() -> float:
     return _env_float("DARKWEB_SESSION_REFRESH_COOLDOWN", float(DEFAULT_FAILURE_COOLDOWN_SECONDS))
 
 
+def login_timeout_seconds() -> float:
+    return _env_float("DARKWEB_SESSION_LOGIN_TIMEOUT", DEFAULT_LOGIN_TIMEOUT_SECONDS)
+
+
 def state_path() -> Path:
     return user_data_root() / "access-bypass" / STATE_FILENAME
 
 
-def _read_state() -> dict[str, dict[str, Any]]:
+def _read_document() -> dict[str, Any]:
     path = state_path()
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -79,17 +89,28 @@ def _read_state() -> dict[str, dict[str, Any]]:
     except (OSError, ValueError):
         logger.warning("session refresh state is unreadable: %s", path)
         return {}
-    entries = payload.get("sites") if isinstance(payload, dict) else None
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_document(document: dict[str, Any]) -> None:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document.setdefault("version", 1)
+    body = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(body, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_state() -> dict[str, dict[str, Any]]:
+    entries = _read_document().get("sites")
     return entries if isinstance(entries, dict) else {}
 
 
 def _write_state(entries: dict[str, dict[str, Any]]) -> None:
-    path = state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    body = json.dumps({"version": 1, "sites": entries}, ensure_ascii=False, indent=2, sort_keys=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(body, encoding="utf-8")
-    os.replace(temporary, path)
+    document = _read_document()
+    document["sites"] = entries
+    _write_document(document)
 
 
 def _entry(entries: dict[str, dict[str, Any]], site_name: str) -> dict[str, Any]:
@@ -104,6 +125,49 @@ def _update_entry(site_name: str, **fields: Any) -> dict[str, Any]:
     entries[site_name] = entry
     _write_state(entries)
     return entry
+
+
+def _mark_cycle(*, started: float | None = None, summary: dict[str, Any] | None = None) -> None:
+    document = _read_document()
+    cycle = document.get("cycle") if isinstance(document.get("cycle"), dict) else {}
+    if started is not None:
+        cycle["started_at"] = started
+    if summary is not None:
+        cycle["last_finished_at"] = time.time()
+        cycle["last_summary"] = summary
+        cycle["last_started_at"] = started if started is not None else cycle.get("started_at", 0.0)
+        cycle["error"] = ""
+    document["cycle"] = cycle
+    _write_document(document)
+
+
+def _mark_cycle_error(message: str) -> None:
+    document = _read_document()
+    cycle = document.get("cycle") if isinstance(document.get("cycle"), dict) else {}
+    cycle["last_error_at"] = time.time()
+    cycle["error"] = message[:400]
+    document["cycle"] = cycle
+    _write_document(document)
+
+
+def cycle_status(*, now: float | None = None) -> dict[str, Any]:
+    """Report the worker heartbeat so a silent stall is visible."""
+    now = time.time() if now is None else now
+    document = _read_document()
+    cycle = document.get("cycle") if isinstance(document.get("cycle"), dict) else {}
+    finished = float(cycle.get("last_finished_at") or 0.0)
+    started = float(cycle.get("started_at") or 0.0)
+    since = (now - finished) if finished else None
+    interval = poll_seconds()
+    return {
+        "last_finished_at": finished,
+        "last_started_at": started,
+        "seconds_since": round(since, 1) if since is not None else None,
+        "stale": bool(since is None or since > interval * 3),
+        "poll_seconds": interval,
+        "last_summary": cycle.get("last_summary") or {},
+        "error": str(cycle.get("error") or ""),
+    }
 
 
 def _sites_to_consider() -> list[str]:
@@ -141,8 +205,51 @@ def plan(site_name: str, *, now: float | None = None, entries: dict[str, dict[st
         "due": due,
         "next_attempt": next_attempt,
         "last_status": str(entry.get("last_status") or ""),
+        "last_detail": str(entry.get("last_detail") or ""),
         "last_attempt": float(entry.get("last_attempt") or 0.0),
+        "attempt_running": attempt_running(site_name),
     }
+
+
+_attempt_lock = threading.Lock()
+_attempt_threads: dict[str, threading.Thread] = {}
+
+
+def attempt_running(site_name: str) -> bool:
+    with _attempt_lock:
+        thread = _attempt_threads.get(site_name)
+        if thread is None:
+            return False
+        if thread.is_alive():
+            return True
+        _attempt_threads.pop(site_name, None)
+        return False
+
+
+def _run_attempt(site_name: str, runner: Callable[..., Any], *, timeout: float) -> tuple[dict[str, Any] | None, bool]:
+    """Run one login attempt in its own thread; give up after ``timeout``."""
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["report"] = runner(site_name, headless=True)
+        except Exception as exc:  # noqa: BLE001 - reported back to the caller
+            box["error"] = exc
+
+    thread = threading.Thread(target=target, name=f"login-{site_name}", daemon=True)
+    with _attempt_lock:
+        _attempt_threads[site_name] = thread
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        logger.warning("session refresh for %s exceeded %.0fs", site_name, timeout)
+        return None, True
+    with _attempt_lock:
+        _attempt_threads.pop(site_name, None)
+    if "error" in box:
+        raise box["error"]
+    report = box.get("report")
+    return report, False
 
 
 def refresh_site(
@@ -152,14 +259,28 @@ def refresh_site(
     now: float | None = None,
     headless: bool = True,
     login: Callable[..., Any] | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Run one login attempt and remember how it went."""
     now = time.time() if now is None else now
     runner = login or login_broker.login
+    if attempt_running(site_name):
+        return {"site_name": site_name, "ok": False, "status": "busy", "detail": "a previous login attempt is still running"}
     started = time.time()
+    limit = login_timeout_seconds() if timeout is None else float(timeout)
     try:
-        report = runner(site_name, headless=headless)
-        payload = report.as_dict() if hasattr(report, "as_dict") else dict(report or {})
+        report, timed_out = _run_attempt(site_name, runner, timeout=limit)
+        if timed_out:
+            payload: dict[str, Any] = {
+                "site_name": site_name,
+                "ok": False,
+                "status": "timeout",
+                "detail": f"login attempt did not finish within {limit:.0f}s",
+            }
+        elif hasattr(report, "as_dict"):
+            payload = report.as_dict()
+        else:
+            payload = dict(report or {})
     except Exception as exc:  # noqa: BLE001 - a broken login must not kill the loop
         logger.warning("session refresh for %s raised %s", site_name, type(exc).__name__)
         payload = {"site_name": site_name, "ok": False, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"}
@@ -192,17 +313,19 @@ def refresh_due(
     now: float | None = None,
     login: Callable[..., Any] | None = None,
     sites: Iterable[str] | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Refresh every session that is due; safe to call from a timer."""
     now = time.time() if now is None else now
     entries = _read_state()
     busy = set(login_broker.busy_sites())
+
     refreshed: list[str] = []
     skipped_busy: list[str] = []
     skipped_idle: list[str] = []
     failed: list[str] = []
     for site_name in (sorted(sites) if sites is not None else _sites_to_consider()):
-        if site_name in busy:
+        if site_name in busy or attempt_running(site_name):
             skipped_busy.append(site_name)
             continue
         item = plan(site_name, now=now, entries=entries)
@@ -210,7 +333,7 @@ def refresh_due(
             if item["reason"] in {"no_credentials"} or not item["reason"]:
                 skipped_idle.append(site_name)
             continue
-        result = refresh_site(site_name, reason=item["reason"], now=now, login=login)
+        result = refresh_site(site_name, reason=item["reason"], now=now, login=login, timeout=timeout)
         if result.get("ok"):
             refreshed.append(site_name)
         else:
@@ -242,16 +365,44 @@ def schedule(*, now: float | None = None) -> list[dict[str, Any]]:
 _worker_lock = threading.Lock()
 _worker_stop: threading.Event | None = None
 _worker_thread: threading.Thread | None = None
+_cycle_running = threading.Lock()
+
+
+def run_cycle(*, timeout: float | None = None) -> dict[str, Any]:
+    """Run one full cycle and stamp the heartbeat in the state file."""
+    if not _cycle_running.acquire(blocking=False):
+        return {"refreshed": [], "failed": [], "skipped_busy": [], "skipped_idle": [], "already_running": True}
+    started = time.time()
+    try:
+        _mark_cycle(started=started)
+        summary = refresh_due(timeout=timeout)
+        _mark_cycle(started=started, summary=summary)
+        return summary
+    except Exception as exc:  # noqa: BLE001 - the loop must survive one bad cycle
+        logger.exception("session refresh cycle failed")
+        _mark_cycle_error(f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        _cycle_running.release()
+
+
+def trigger_cycle() -> bool:
+    """Start a cycle in the background; returns False when one is already running."""
+    if _cycle_running.locked():
+        return False
+    thread = threading.Thread(target=run_cycle, name="session-refresh-manual", daemon=True)
+    thread.start()
+    return True
 
 
 def _worker_loop(stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
-            summary = refresh_due()
+            summary = run_cycle()
             if summary["refreshed"] or summary["failed"]:
                 logger.info("session refresh cycle: %s", summary)
-        except Exception:  # noqa: BLE001 - the loop must survive one bad site
-            logger.exception("session refresh cycle failed")
+        except Exception:  # noqa: BLE001 - already recorded, keep the clock running
+            pass
         if stop_event.wait(poll_seconds()):
             break
 

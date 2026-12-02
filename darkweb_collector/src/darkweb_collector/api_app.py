@@ -1452,10 +1452,11 @@ def collector_login_status(request: Request) -> dict:
 def collector_login_schedule(request: Request) -> dict:
     """When each site's session will be renewed, and why it is due (or not)."""
     _require_collector_access(request)
-    from darkweb_collector.session_refresh import poll_seconds, refresh_after_seconds, schedule
+    from darkweb_collector.session_refresh import cycle_status, poll_seconds, refresh_after_seconds, schedule
 
     return {
         "items": schedule(),
+        "cycle": cycle_status(),
         "refresh_after_seconds": refresh_after_seconds(),
         "poll_seconds": poll_seconds(),
     }
@@ -1463,11 +1464,11 @@ def collector_login_schedule(request: Request) -> dict:
 
 @app.post("/api/collector/logins/schedule/refresh")
 def collector_login_schedule_refresh(request: Request) -> dict:
-    """Run one renewal cycle now instead of waiting for the timer."""
+    """Start one renewal cycle in the background; the page polls for the result."""
     _require_collector_access(request)
-    from darkweb_collector.session_refresh import refresh_due
+    from darkweb_collector.session_refresh import trigger_cycle
 
-    return refresh_due()
+    return {"started": trigger_cycle()}
 
 
 @app.post("/api/collector/logins/{site_name}/credentials")

@@ -148,7 +148,7 @@
     'use strict';
     const $ = (id) => document.getElementById(id);
     const tokenKey = 'dwti-collector-console-token';
-    let token = '', queuePage = 1, queuePages = 1, busy = false, loginPoll = null;
+    let token = '', queuePage = 1, queuePages = 1, busy = false, loginPoll = null, schedulePoll = null;
     try { token = sessionStorage.getItem(tokenKey) || ''; } catch {}
 
     function node(tag, text, className = '') {
@@ -396,15 +396,26 @@
       } catch (error) { message(String(error.message || error)); }
     }
 
+    function formatAgo(seconds) {
+      if (seconds == null) return '还没有跑过';
+      const total = Math.max(0, Math.round(seconds));
+      if (total < 90) return `${total} 秒前`;
+      if (total < 5400) return `${Math.round(total / 60)} 分钟前`;
+      return `${Math.round(total / 3600)} 小时前`;
+    }
+
     function describeSchedule(payload) {
       const items = (payload && payload.items) || [];
+      const cycle = (payload && payload.cycle) || {};
       const hours = Math.round(((payload && payload.refresh_after_seconds) || 0) / 360) / 10;
       const minutes = Math.max(1, Math.round(((payload && payload.poll_seconds) || 600) / 60));
       const due = items.filter((item) => item.due).map((item) => item.site_name);
       const human = items.filter((item) => item.last_status === 'needs_human').map((item) => item.site_name);
       const parts = [`自动续期：每 ${minutes} 分钟检查一次，会话满 ${hours} 小时就提前重登。`];
+      parts.push(`上次检查：${formatAgo(cycle.seconds_since)}${cycle.stale ? '（超过 3 个周期没动静，后台时钟可能停了）' : ''}。`);
       if (due.length) parts.push(`本次待续期：${due.join('、')}。`);
       if (human.length) parts.push(`上次需要人工：${human.join('、')}（自动登录过不去的站点，只能用「导入会话」）。`);
+      if (cycle.error) parts.push(`上一轮出错：${cycle.error}`);
       return parts.join('');
     }
 
@@ -412,21 +423,41 @@
       try {
         const payload = await request('/api/collector/logins/schedule');
         $('refresh-policy').textContent = describeSchedule(payload);
+        return payload;
       } catch (error) {
         $('refresh-policy').textContent = `自动续期状态读取失败：${error.message || error}`;
+        return null;
       }
     }
 
-    async function runRefreshCycle() {
-      message('正在检查哪些站点的会话该续期…');
-      try {
-        const payload = await request('/api/collector/logins/schedule/refresh', { method: 'POST' });
-        const refreshed = (payload && payload.refreshed) || [];
-        const failed = (payload && payload.failed) || [];
-        if (!refreshed.length && !failed.length) message('所有会话都在有效期内，无需续期');
-        else message(`续期完成：成功 ${refreshed.length} 个${refreshed.length ? '（' + refreshed.join('、') + '）' : ''}${failed.length ? `，失败 ${failed.length} 个（${failed.join('、')}）` : ''}`);
+    function pollSchedule(since) {
+      if (schedulePoll) clearInterval(schedulePoll);
+      const deadline = Date.now() + 6 * 60 * 1000;
+      schedulePoll = setInterval(async () => {
+        let payload = null;
+        try { payload = await request('/api/collector/logins/schedule'); } catch { return; }
+        $('refresh-policy').textContent = describeSchedule(payload);
+        const finished = (payload.cycle && payload.cycle.last_finished_at) || 0;
+        const done = finished > since || Date.now() > deadline;
+        if (!done) return;
+        clearInterval(schedulePoll); schedulePoll = null;
+        const summary = (payload.cycle && payload.cycle.last_summary) || {};
+        const refreshed = summary.refreshed || [];
+        const failed = summary.failed || [];
+        if (refreshed.length) message(`续期完成：成功 ${refreshed.join('、')}${failed.length ? `；失败 ${failed.join('、')}` : ''}`);
+        else if (failed.length) message(`续期尝试完成：${failed.join('、')} 没能自动登录`);
+        else message('所有会话都在有效期内，无需续期');
         await loadLogins();
-        await loadSchedule();
+      }, 3000);
+    }
+
+    async function runRefreshCycle() {
+      message('已让后台开始检查续期，结果会自动刷新…');
+      try {
+        const since = Date.now() / 1000 - 1;
+        const payload = await request('/api/collector/logins/schedule/refresh', { method: 'POST' });
+        if (payload && payload.started === false) message('上一轮检查还在跑，稍后自动刷新结果');
+        pollSchedule(since);
       } catch (error) { message(String(error.message || error)); }
     }
 
