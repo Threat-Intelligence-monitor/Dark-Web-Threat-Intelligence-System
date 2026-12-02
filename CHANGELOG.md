@@ -1,5 +1,17 @@
 # 更新记录
 
+## v20261202 - 2026-12-02
+
+发布分支：`main`
+
+- 修复自动续期停摆：登录尝试改为独立线程并有硬超时（默认 240 秒，`DARKWEB_SESSION_LOGIN_TIMEOUT` 可调），周期心跳写入状态文件；控制台显示「上次检查 N 分钟前」，超过 3 个周期未跑会标注异常，手动「立即检查续期」改为后台触发 + 轮询，不再让一次挂起的浏览器拖死整条时钟。
+- 修复热更新被慢退出进程拖回滚：`start_all_services_windows.ps1` 的 `Stop-ProcessTree` 原来只等 1 秒就抛错，现在 1.5 秒后 `taskkill /F /T` 强制结束并再等 8 秒，避免浏览器/Tor 辅助进程让整次更新失败。
+- 新增「旧域名目标退休」：目标主机不在站点当前 `seed_urls` 内时按 `legacy_host` 一次失败即退休（`DARKWEB_FRONTIER_RETIRE_LEGACY_HOST` 可调），spear.cx 这类已迁移域名的历史目标不再每次空转 15 秒。
+- 修复登录表单选错副本：论坛常同时渲染隐藏与可见两个登录表单，改为只在可见元素上填账号、密码和提交；leakforum 自动登录由失败转为约 13 秒成功。
+- 完善人机验证识别：PoW 拼图（spear.st「pick a tile」）、ALTCHA、文字提示一并识别为需要人工；ALTCHA 先尝试自动点击完成工作量证明，仍不通过则记为 `needs_human` 并冷却 6 小时。darkforums 登录由 155 秒超时改为 10 秒内给出明确结论，cracked 保持「需要人工（hCaptcha）」。
+- 清理 `api_data._recent_problem_rows` 里不可达且引用未定义变量的重复代码，消除两处 F821 隐患。
+- 验证：`pytest darkweb_collector/tests -q` 111 项通过；本机实测 leakforum/raidforums 自动登录成功、spear/cracked/darkforums 正确判定需要人工；服务器部署后核对自动续期心跳与会话恢复情况。
+
 ## v20261111.1.0 - 2026-11-11
 
 发布分支为 `main`。

@@ -2216,8 +2216,14 @@ function Stop-ProcessTree {
         Write-Info "Stopping $Label pid $ProcessId"
         try { $process.Kill() }
         catch { if (-not $process.HasExited) { throw } }
-        if (-not $process.WaitForExit(1000)) {
-            throw "Process pid $ProcessId did not exit after targeted stop."
+        if (-not $process.WaitForExit(1500)) {
+            # A browser or Tor helper can take longer than a second to unwind;
+            # failing the whole update for that is worse than force-killing it.
+            Write-Warn "Process pid $ProcessId is slow to exit; forcing it."
+            try { & taskkill.exe /PID $ProcessId /F /T 2>$null | Out-Null } catch { }
+            if (-not $process.WaitForExit(8000)) {
+                throw "Process pid $ProcessId did not exit after targeted stop."
+            }
         }
     }
     finally { $process.Dispose() }

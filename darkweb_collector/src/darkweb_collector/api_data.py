@@ -365,54 +365,6 @@ def _build_monitoring_status(forum_details: list[dict[str, Any]], crawl_jobs: li
     }
 
 
-def _recent_problem_rows(crawl_jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows = []
-    for item in ranked[:limit]:
-        list_item = normalized_event_to_list_item(item)
-        rows.append(
-            {
-                "id": item["event_id"],
-                "disclosureDate": list_item.get("disclosureDate") or list_item.get("updatedTime", "")[:10],
-                "title": list_item.get("title") or build_display_title(item),
-                "originalTitle": item.get("title") or "鏈懡鍚嶄簨浠?",
-                "sourceSite": list_item.get("sourceSite") or _label_source(item.get("source_site_name")),
-                "attacker": item.get("attacker") or "鏈煡",
-                "country": list_item.get("country") or "鏈煡",
-                "industry": list_item.get("industry") or "鏈煡",
-                "riskScore": int(item.get("risk_score") or 0),
-                "monitoringWeight": int(list_item.get("monitoringWeight") or 0),
-                "monitoringMatches": list_item.get("monitoringMatches") or [],
-                "hasSampleEvidence": bool(list_item.get("hasSampleEvidence")),
-            }
-        )
-    return rows
-    rows = []
-    for item in ranked[:limit]:
-        list_item = normalized_event_to_list_item(item)
-        rows.append(
-            {
-                "id": item["event_id"],
-                "disclosureDate": list_item.get("disclosureDate") or list_item.get("updatedTime", "")[:10],
-                "title": list_item.get("title") or build_display_title(item),
-                "originalTitle": item.get("title") or "鏈懡鍚嶄簨浠?",
-                "sourceSite": list_item.get("sourceSite") or _label_source(item.get("source_site_name")),
-                "attacker": item.get("attacker") or "鏈煡",
-                "country": list_item.get("country") or "鏈煡",
-                "industry": list_item.get("industry") or "鏈煡",
-                "riskScore": int(item.get("risk_score") or 0),
-                "monitoringWeight": int(list_item.get("monitoringWeight") or 0),
-                "monitoringMatches": list_item.get("monitoringMatches") or [],
-                "hasSampleEvidence": bool(list_item.get("hasSampleEvidence")),
-            }
-        )
-    return rows
-    return [
-        row
-        for row in crawl_jobs
-        if _effective_job_status(row) in {"failed", "stale"}
-        and _is_recent(row.get("finished_at") or row.get("started_at"), RECENT_FAILURE_WINDOW_HOURS)
-    ]
-
 
 def _recent_problem_rows(crawl_jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [

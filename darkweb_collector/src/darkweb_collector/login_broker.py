@@ -295,10 +295,62 @@ _LOGIN_HTML_READY = """
 _CAPTCHA_PROBE = """
 () => {
   const selectors = ['input[name*=captcha i]', 'img[src*=captcha i]', 'div.g-recaptcha', 'div.h-captcha',
-                     'iframe[src*=recaptcha]', 'iframe[src*=hcaptcha]', 'div[class*=cf-turnstile]'];
-  return selectors.filter((selector) => document.querySelector(selector));
+                     'iframe[src*=recaptcha]', 'iframe[src*=hcaptcha]', 'div[class*=cf-turnstile]',
+                     'altcha-widget', 'div[class*=altcha]'];
+  const hits = selectors.filter((selector) => document.querySelector(selector));
+  // Proof-of-work widgets (spear.st "pick a tile", cracked.st variants) do not
+  // expose a stable selector, so match their prompt text as well.
+  const text = (document.body ? document.body.innerText : '').toLowerCase();
+  const phrases = ['click the square', 'pick a tile', 'get a new puzzle', 'complete the captcha',
+                   'drag the circles', 'verify you are human', 'pin the image'];
+  if (phrases.some((phrase) => text.includes(phrase)) && !hits.includes('text')) hits.push('text');
+  return hits;
 }
 """
+
+
+def _altcha_widget(page):
+    """Return the ALTCHA checkbox widget, which a click can actually solve."""
+
+    try:
+        locator = page.locator("altcha-widget")
+        if locator.count() == 0:
+            return None
+        item = locator.first
+        return item if item.is_visible() else None
+    except Exception:  # pragma: no cover - locator errors are page errors
+        return None
+
+
+def _solve_altcha(page, *, timeout_ms: int = 20000) -> bool:
+    """Click the ALTCHA widget and wait for its proof-of-work to finish."""
+
+    widget = _altcha_widget(page)
+    if widget is None:
+        return False
+    try:
+        widget.click(timeout=8000)
+    except Exception:  # pragma: no cover - widget may re-render
+        return False
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        page.wait_for_timeout(500)
+        try:
+            solved = page.evaluate(
+                """() => {
+                    const field = document.querySelector('input[name=altcha]');
+                    if (!field || !field.value) return false;
+                    try {
+                        const payload = JSON.parse(atob(field.value));
+                        return Boolean(payload && payload.verification);
+                    } catch { return field.value.length > 40; }
+                }"""
+            )
+        except Exception:  # pragma: no cover - page may navigate
+            solved = False
+        if solved:
+            return True
+    return False
 
 
 def _resolve_login_url(credentials: Credentials, config) -> str:
@@ -342,6 +394,29 @@ def _default_selector(credentials: Credentials, field_name: str) -> str:
     return explicit or engine[field_name]
 
 
+def _visible_locator(page, selector: str):
+    """Return the first visible match for *selector*, or ``None``.
+
+    Forums frequently ship two login forms (a hidden one in the header and the
+    real one in the body). Filling the hidden copy raises "element is not
+    visible", which is what made leakforum logins look like a missing form.
+    """
+
+    try:
+        locator = page.locator(selector)
+        total = min(locator.count(), 5)
+    except Exception:  # pragma: no cover - locator errors are page errors
+        return None
+    for index in range(total):
+        item = locator.nth(index)
+        try:
+            if item.is_visible():
+                return item
+        except Exception:  # pragma: no cover - detached between calls
+            continue
+    return None
+
+
 def _await_login_form(page, credentials: Credentials, *, profile, deadline: float) -> None:
     """Wait for the login form, clearing a CDN interstitial on the way.
 
@@ -357,8 +432,10 @@ def _await_login_form(page, credentials: Credentials, *, profile, deadline: floa
     attempted = False
     last_reason = ""
     while time.monotonic() < deadline:
+        if _visible_locator(page, selector) is not None:
+            return
         try:
-            page.wait_for_selector(selector, timeout=3000)
+            page.wait_for_selector(selector, state="visible", timeout=3000)
             return
         except PlaywrightTimeoutError:
             pass
@@ -377,6 +454,24 @@ def _await_login_form(page, credentials: Credentials, *, profile, deadline: floa
                                      deadline=min(deadline, time.monotonic() + 40))
             last_reason = result.reason or ""
             logger.info("login: interstitial result solved=%s reason=%s", result.solved, last_reason)
+            if not result.solved and _visible_locator(page, selector) is None:
+                # Waiting for the whole timeout only burns the renewal budget:
+                # this egress cannot clear the challenge, so ask for a human.
+                raise LoginError(
+                    f"login page kept challenging this browser ({last_reason or 'challenge not solved'})",
+                    step="navigate", needs_human=True)
+            if result.solved:
+                try:
+                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                except Exception:  # pragma: no cover - reload may race a redirect
+                    pass
+                if _visible_locator(page, selector) is not None:
+                    return
+                # The interstitial is gone yet the form never showed up: the
+                # site is bouncing this browser and no amount of waiting helps.
+                raise LoginError(
+                    "login page cleared the challenge but never rendered the form",
+                    step="navigate", needs_human=True)
             page.wait_for_timeout(1200)
         else:
             page.wait_for_timeout(1500)
@@ -481,15 +576,29 @@ def _login_with_playwright(credentials: Credentials, *, login_url: str, probe_ur
                               deadline=time.monotonic() + timeout_seconds)
             captcha = page.evaluate(_CAPTCHA_PROBE)
             if captcha:
-                raise LoginError(f"login page asks for {', '.join(captcha)}", step="captcha", needs_human=True)
+                if "altcha-widget" in captcha and _solve_altcha(page):
+                    logger.info("login: solved the altcha proof-of-work for %s", credentials.site_name)
+                    captcha = page.evaluate(_CAPTCHA_PROBE)
+                if captcha:
+                    raise LoginError(f"login page asks for {', '.join(captcha)}", step="captcha", needs_human=True)
             try:
-                page.fill(_default_selector(credentials, "username_selector"), credentials.username)
-                page.fill(_default_selector(credentials, "password_selector"), credentials.password)
+                username = _visible_locator(page, _default_selector(credentials, "username_selector"))
+                password = _visible_locator(page, _default_selector(credentials, "password_selector"))
+                if username is None or password is None:
+                    raise LoginError("the visible login form has no credential fields", step="fill")
+                username.fill(credentials.username)
+                password.fill(credentials.password)
+            except LoginError:
+                raise
             except Exception as exc:
                 raise LoginError(f"could not fill the login form: {exc}", step="fill") from exc
+            submit = _visible_locator(page, _default_selector(credentials, "submit_selector"))
             try:
                 with page.expect_navigation(timeout=timeout_seconds * 1000, wait_until="domcontentloaded"):
-                    page.click(_default_selector(credentials, "submit_selector"), timeout=15000)
+                    if submit is not None:
+                        submit.click(timeout=15000)
+                    else:
+                        password.press("Enter")
             except PlaywrightTimeoutError:
                 # Some themes submit with XHR and never navigate; fall through to
                 # the success check, which is what actually matters.

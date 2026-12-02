@@ -19,10 +19,11 @@ RETIRED_STATUS = "retired"
 # by themselves.  Re-reading them costs a browser round trip per scan, so the
 # frontier retires a target after a couple of identical failures instead of
 # keeping it in the queue forever.
-DEFAULT_RETIRE_AFTER = {"not_found": 2, "parse": 3}
+DEFAULT_RETIRE_AFTER = {"not_found": 2, "parse": 3, "legacy_host": 1}
 _RETIRE_ENV = {
     "not_found": "DARKWEB_FRONTIER_RETIRE_NOT_FOUND",
     "parse": "DARKWEB_FRONTIER_RETIRE_PARSE",
+    "legacy_host": "DARKWEB_FRONTIER_RETIRE_LEGACY_HOST",
 }
 
 

@@ -8,6 +8,7 @@ import os
 import time
 import uuid
 from typing import Callable
+from urllib.parse import urlsplit
 
 from darkweb_collector.adapters.registry import get_adapter
 from darkweb_collector.changan_auto_login import changan_auto_login_available, recover_changan_session
@@ -48,6 +49,34 @@ from darkweb_collector.utils import utc_now_iso
 
 
 logger = logging.getLogger(__name__)
+
+#: Targets that belong to a host the site no longer publishes are dead by
+#: definition (a moved domain, an old onion address). They must not keep
+#: re-queuing forever: one failed attempt is enough evidence.
+_LEGACY_TARGET_KINDS = frozenset({"network", "not_found", "blocked", "empty_content", "timeout"})
+
+
+def _seed_hosts(config: SiteConfig) -> set[str]:
+    hosts: set[str] = set()
+    for url in getattr(config, "seed_urls", ()) or ():
+        host = (urlsplit(str(url)).hostname or "").lower()
+        if host:
+            hosts.add(host.removeprefix("www."))
+    return hosts
+
+
+def failure_kind_for_target(config: SiteConfig, target_url: str, kind: str) -> str:
+    """Return ``legacy_host`` when the target sits on a host the site dropped."""
+
+    if kind not in _LEGACY_TARGET_KINDS:
+        return kind
+    hosts = _seed_hosts(config)
+    if not hosts:
+        return kind
+    host = (urlsplit(str(target_url)).hostname or "").lower().removeprefix("www.")
+    if not host or host in hosts:
+        return kind
+    return "legacy_host"
 
 
 def new_job_id(job_type: str, site_name: str) -> str:
@@ -480,7 +509,7 @@ def execute_detail_job(
                     if frontier_token:
                         fail_frontier(connection, site_name, detail_task.target_url, frontier_token,
                                       retry_seconds=max(60, retry_at - time.time()), error_message=failure.kind,
-                                      failure_kind=failure.kind)
+                                      failure_kind=failure_kind_for_target(config, detail_task.target_url, failure.kind))
                     record_failure(connection, failure)
                     connection.commit()
     except Exception as error:
@@ -495,7 +524,7 @@ def execute_detail_job(
                     if frontier_token:
                         fail_frontier(connection, site_name, detail_task.target_url, frontier_token,
                                       retry_seconds=max(60, retry_at - time.time()), error_message=entry_failure.kind,
-                                      failure_kind=entry_failure.kind)
+                                      failure_kind=failure_kind_for_target(config, detail_task.target_url, entry_failure.kind))
                     record_failure(connection, entry_failure, finalization=True)
                     connection.commit()
             if completed is not None or owned:
