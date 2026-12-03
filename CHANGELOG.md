@@ -1,5 +1,15 @@
 # 更新记录
 
+## v20261203 - 2026-12-03
+
+发布分支：`main`
+
+- 新增「交互式 Edge 登录桥」（`edge_bridge.py` + 控制台「打开窗口」按钮）：cracked.st（hCaptcha）、pwnforums.st（Cloudflare + Anubis）、darkforums.as 的登录页会拒绝一切自动化浏览器，而同机真实 Edge 手动登录可用。桥用 PsExec 把真实 Edge 拉进交互会话（`DARKWEB_BRIDGE_SESSION`，默认 2），带每站持久 profile 和调试端口，由服务端经 CDP 接管；你在窗口里登录一次，会话自动导出到 `browser-state/<site>/`，无头路由复用，约每 1–2 周点一次即可。接口：`GET /api/collector/bridge`、`POST|GET /api/collector/logins/{site}/bridge`、`POST .../bridge/close`。
+- 修复 WAF 边界封锁被当成普通失败：登录页返回 `Sorry, you have been blocked` / `Error 1020` 时记为 `blocked` 并冷却 2 小时（此前按普通失败每 30 分钟重试，breachforums 一直空耗）。
+- 修复「提交后才出现的人机验证」漏判：登录提交后若仍无登出链接，先复查验证码选择器再判定，spear 的 PoW 题面由此正确归为「需要人工」，不再被记成普通失败。
+- 修复自动续期漏掉只有会话、没有账号的站点：调度改为覆盖 `status_all()` 的全部站点（`darkforums`、`xforums` 这类只导入过会话的站点此前不可见）。
+- 验证：`pytest darkweb_collector/tests -q` 119 项通过（新增 `test_edge_bridge.py` 8 项）；ruff 对改动文件干净。
+
 ## v20261202 - 2026-12-02
 
 发布分支：`main`

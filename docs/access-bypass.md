@@ -254,3 +254,43 @@ python -m darkweb_collector.login_broker import-state darkforums --state-file da
 2. **登录态中枢**：每个站点（含还没配账号的）一行，显示登录状态、账号、Cookie 数、会话年龄、最近验证时间；「登录」触发 broker 重登；「添加账号」直接录入用户名/密码（Windows 上 DPAPI 加密后落盘）；底部「导入会话」上传 `capture_session.py` 导出的 JSON。
 
 状态文案：`pending 待执行`、`queued 已排队`、`dispatching 派发中`、`running 采集中`、`retired 已退休`、`done 已完成`；登录态 `missing 无会话`、`valid 有效`、`expiring 即将过期`、`expired 已过期`、`invalid_state 会话无效`、`unverified 未验证`、`needs_human 需要人工`。
+
+
+## 12. 交互式 Edge 登录桥（需要人点一次的站点）
+
+cracked.st（hCaptcha）、pwnforums.st（Cloudflare + Anubis）、darkforums.as 的登录页，都对自动化浏览器一律判挑战：无头浏览器连登录表单都拿不到，而同一台服务器上用真实 Edge 手动登录却没问题。区别不在 IP，而在 Session 0 没有桌面合成、也没有真实浏览历史。
+
+`darkweb_collector/src/darkweb_collector/edge_bridge.py` 解决这一层：它用 PsExec 把**真实 Edge** 拉进交互会话（默认 session 2，即你远程桌面所在的那个），带一个每站独立的持久 profile 和远程调试端口，然后由服务端通过 CDP 接管。
+
+### 12.1 前置条件（一次性）
+
+1. 服务器装 Edge（`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`）；
+2. 下载 PsExec 放到 `<data_root>\tools\PsExec64.exe`（或在 `DARKWEB_PSEXEC_PATH` 指定）；
+3. 确认交互会话编号：`query session`，把 `console`/`Administrator` 那个会话号写进 `DARKWEB_BRIDGE_SESSION`（默认 2）。
+
+### 12.2 操作
+
+控制台「登录态中枢」里点某站的 **打开窗口**：
+
+1. 服务器会在交互桌面拉起一个 Edge 窗口，打开该站登录页；
+2. 你在里面正常登录（该点验证码就点）；
+3. 页面出现「登出」链接后，桥自动把会话导出并写成 `browser-state/<site>/storage-state.json`（含 UA、来源、指纹），控制台状态变「已完成」；
+4. 采集器的无头路由随后复用这份会话，最长 6 小时；到期后再点一次即可。
+
+命令行等价：
+
+```
+python -m darkweb_collector.edge_bridge status
+python -m darkweb_collector.edge_bridge open cracked
+```
+
+### 12.3 接口
+
+- `GET /api/collector/bridge` —— 环境是否可用（Edge/PsExec/会话号）与各站桥状态；
+- `POST /api/collector/logins/{site}/bridge` —— 打开窗口并开始等待，body 可选 `{"url": "..."}`；
+- `GET /api/collector/logins/{site}/bridge` —— `launching / waiting / authenticated / failed`；
+- `POST /api/collector/logins/{site}/bridge/close` —— 关掉该站窗口。
+
+### 12.4 为什么不干脆全走桥
+
+桥依赖交互桌面，同一时间只适合处理少量站点，而且窗口是可见的。日常抓取仍然走无头路由（快、可并发）；桥只在「会话过期且登录页必需真人」时用，频率大约每 1–2 周一次。

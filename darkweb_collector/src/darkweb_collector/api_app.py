@@ -1546,6 +1546,49 @@ def collector_login_import_state(request: Request, site_name: str, payload: dict
     return report.as_dict()
 
 
+@app.get("/api/collector/bridge")
+def collector_bridge_describe(request: Request) -> dict:
+    """Report whether the interactive Edge bridge can run on this host."""
+    _require_collector_access(request)
+    from darkweb_collector import edge_bridge
+
+    return {"environment": edge_bridge.describe(), "sessions": edge_bridge.status_all()}
+
+
+@app.post("/api/collector/logins/{site_name}/bridge")
+def collector_login_bridge_start(
+    request: Request, site_name: str, payload: dict | None = Body(None)
+) -> dict:
+    """Open the real Edge in the interactive session so a human can sign in."""
+    _require_collector_access(request)
+    from darkweb_collector import edge_bridge
+
+    ok, reason = edge_bridge.available()
+    if not ok:
+        raise HTTPException(status_code=409, detail=f"交互式登录桥不可用：{reason}")
+    url = str((payload or {}).get("url") or "")
+    try:
+        return edge_bridge.start(site_name, url=url)
+    except Exception as exc:  # pragma: no cover - host specific
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/collector/logins/{site_name}/bridge")
+def collector_login_bridge_status(request: Request, site_name: str) -> dict:
+    _require_collector_access(request)
+    from darkweb_collector import edge_bridge
+
+    return edge_bridge.status(site_name)
+
+
+@app.post("/api/collector/logins/{site_name}/bridge/close")
+def collector_login_bridge_close(request: Request, site_name: str) -> dict:
+    _require_collector_access(request)
+    from darkweb_collector import edge_bridge
+
+    return edge_bridge.close(site_name)
+
+
 @app.get("/api/sites/{site_name}/cookie")
 def get_site_cookie(site_name: str) -> dict:
     try:

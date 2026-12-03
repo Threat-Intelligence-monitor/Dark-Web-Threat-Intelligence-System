@@ -21,6 +21,8 @@
     input, select { padding: 8px 10px; border: 1px solid #cbd6e2; border-radius: 5px; color: inherit; background: white; }
     button { padding: 8px 14px; border: 1px solid #cbd6e2; border-radius: 5px; background: white; color: #243247; cursor: pointer; }
     button.primary { border-color: #2576ba; background: #2576ba; color: white; }
+    button.ghost { margin-left: 6px; padding: 6px 10px; font-size: 12px; color: #3d5166; }
+    td.actions button { vertical-align: top; }
     button:disabled { opacity: .55; cursor: default; }
     :focus-visible { outline: 2px solid #2576ba; outline-offset: 2px; }
     .heading, .actions, .toolbar, .chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -117,7 +119,7 @@
             <button id="logins-refresh" type="button">刷新全部</button>
           </div>
         </div>
-        <p class="note">「刷新」会让服务端用已保存的账号重新登录该站；登录页有强挑战的站点会返回「需要人工」，这时请在浏览器登录一次后导出会话，再从下面的导入框上传。</p>
+        <p class="note">「刷新」会让服务端用已保存的账号重新登录该站；登录页有强挑战的站点会返回「需要人工」，这时请点「打开窗口」，在服务器的交互桌面上用真实 Edge 登录一次（每 1–2 周一次即可）。</p>
         <p class="note" id="refresh-policy">自动续期：读取中…</p>
         <div class="table-wrap">
           <table>
@@ -149,6 +151,8 @@
     const $ = (id) => document.getElementById(id);
     const tokenKey = 'dwti-collector-console-token';
     let token = '', queuePage = 1, queuePages = 1, busy = false, loginPoll = null, schedulePoll = null;
+    const bridgeStates = {};
+    let loginItems = [];
     try { token = sessionStorage.getItem(tokenKey) || ''; } catch {}
 
     function node(tag, text, className = '') {
@@ -308,6 +312,18 @@
         button.disabled = busy || item.busy || !item.has_credentials;
         button.addEventListener('click', () => refreshLogin(item.site_name));
         actionCell.append(button);
+        const bridge = node('button', bridgeLabel(item.site_name));
+        bridge.type = 'button';
+        bridge.className = 'ghost';
+        bridge.dataset.site = item.site_name;
+        bridge.disabled = busy;
+        bridge.addEventListener('click', () => bridgeLogin(item.site_name));
+        actionCell.append(bridge);
+        const bridgeState = bridgeStates[item.site_name];
+        if (bridgeState && bridgeState.detail) {
+          const hint = node('div', bridgeState.detail, 'note');
+          actionCell.append(hint);
+        }
         row.append(siteCell, statusCell, userCell, cookieCell, ageCell, verifiedCell, actionCell);
         rows.append(row);
       });
@@ -337,6 +353,51 @@
       if (currentAccount && items.some((item) => item.site_name === currentAccount)) accountSelect.value = currentAccount;
     }
 
+    function bridgeLabel(site) {
+      const state = (bridgeStates[site] || {}).state;
+      if (state === 'launching') return '启动中…';
+      if (state === 'waiting') return '等待登录…';
+      if (state === 'authenticated') return '已完成';
+      if (state === 'failed') return '重试窗口';
+      return '打开窗口';
+    }
+
+    async function bridgeLogin(site) {
+      bridgeStates[site] = { state: 'launching', detail: '正在启动服务器上的 Edge…' };
+      renderLogins({ items: loginItems });
+      try {
+        const payload = await request(`/api/collector/logins/${site}/bridge`, { method: 'POST', body: JSON.stringify({}) });
+        bridgeStates[site] = payload;
+      } catch (err) {
+        bridgeStates[site] = { state: 'failed', detail: String(err.message || err) };
+        renderLogins({ items: loginItems });
+        return;
+      }
+      renderLogins({ items: loginItems });
+      pollBridge(site);
+    }
+
+    function pollBridge(site) {
+      window.setTimeout(async () => {
+        let payload = null;
+        try {
+          payload = await request(`/api/collector/logins/${site}/bridge`);
+        } catch (err) {
+          bridgeStates[site] = { state: 'failed', detail: String(err.message || err) };
+          renderLogins({ items: loginItems });
+          return;
+        }
+        bridgeStates[site] = payload;
+        if (payload.state === 'authenticated') {
+          await loadLogins();
+          renderLogins({ items: loginItems });
+          return;
+        }
+        renderLogins({ items: loginItems });
+        if (payload.state === 'waiting' || payload.state === 'launching') pollBridge(site);
+      }, 3000);
+    }
+
     async function loadQueue() {
       const params = new URLSearchParams({ page: String(queuePage), page_size: '20' });
       const site = $('queue-site').value; const status = $('queue-status').value; const keyword = $('queue-keyword').value.trim();
@@ -350,8 +411,9 @@
 
     async function loadLogins() {
       const payload = await request('/api/collector/logins');
+      loginItems = payload.items || [];
       renderLogins(payload);
-      if ((payload.items || []).some((item) => item.busy)) pollLogins();
+      if (loginItems.some((item) => item.busy)) pollLogins();
     }
 
     function pollLogins() {
