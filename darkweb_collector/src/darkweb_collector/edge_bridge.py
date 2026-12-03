@@ -14,6 +14,7 @@ not available (wrong OS, missing Edge, missing PsExec).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
@@ -130,6 +132,46 @@ def _wait_devtools(port: int, deadline: float) -> bool:
             pass
         time.sleep(0.5)
     return False
+
+
+def _target_list(port: int) -> list[dict[str, Any]]:
+    """Read the open pages over plain HTTP; this never attaches to the browser."""
+    try:
+        with urllib.request.urlopen(_devtools_url(port, "/json/list"), timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    return [item for item in payload if isinstance(item, dict) and item.get("type") == "page"]
+
+
+_LOGIN_HINTS = ("action=login", "action=register", "/login", "login.php")
+_CHALLENGE_HINTS = (
+    "just a moment",
+    "请稍候",
+    "安全验证",
+    "checking your browser",
+    "verify you are human",
+    "attention required",
+)
+
+
+def _looks_logged_in(target: dict[str, Any], host: str) -> bool:
+    """Decide from the page list alone whether the human reached the signed-in state."""
+    url = str(target.get("url") or "").strip()
+    title = str(target.get("title") or "").strip()
+    if not url.startswith("http"):
+        return False
+    lowered_url = url.lower()
+    if host and host.lower() not in lowered_url:
+        return False
+    if any(hint in lowered_url for hint in _LOGIN_HINTS):
+        return False
+    lowered_title = title.lower()
+    if not title or any(hint in lowered_title for hint in _CHALLENGE_HINTS):
+        return False
+    return True
 
 
 def _bridge_log(site_name: str, message: str) -> None:
@@ -287,10 +329,12 @@ class BridgeSession:
                 "Edge did not expose its debugging port; is the interactive session still there?",
             )
             raise RuntimeError("Edge did not expose its debugging port")
-        self._set(STATE_LAUNCHING, "connecting to Edge over CDP", port=port, url=url)
-        self._connect()
-        _bridge_log(self.site_name, "attached over CDP")
-        self._set(STATE_WAITING, "waiting for you to finish the sign-in in the open window")
+        self._set(STATE_LAUNCHING, "Edge is running; leaving the window untouched for you", port=port, url=url)
+        _bridge_log(self.site_name, "window open, automation detached until the sign-in is done")
+        self._set(
+            STATE_WAITING,
+            "sign in in the open window; automation stays out of it until you are done",
+        )
 
     def attach(self) -> dict[str, Any]:
         """Reuse an Edge window that is already open and grab its session now."""
@@ -307,14 +351,23 @@ class BridgeSession:
 
     def wait_for_login(self, *, timeout_seconds: float = DEFAULT_LOGIN_TIMEOUT) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_seconds
-        page = self._page_of()
+        port = int(self.state.port or 0)
+        host = urllib.parse.urlsplit(self.state.url or "").hostname or ""
         while time.monotonic() < deadline:
-            try:
-                marker = page.evaluate(_LOGGED_IN_JS)
-            except Exception:  # page navigating
-                marker = ""
-            if marker:
-                return self._capture()
+            ready = next(
+                (target for target in _target_list(port) if _looks_logged_in(target, host)),
+                None,
+            )
+            if ready is not None:
+                _bridge_log(self.site_name, f"page looks signed in: {ready.get('url')}")
+                try:
+                    if self._browser is None:
+                        self._connect()
+                    return self._capture()
+                except Exception as exc:  # page mid-navigation, keep waiting
+                    _bridge_log(self.site_name, f"capture after the sign-in failed: {exc}")
+                    time.sleep(3.0)
+                    continue
             time.sleep(2.0)
         _bridge_log(self.site_name, "sign-in wait timed out; keeping the window open")
         self._set(
