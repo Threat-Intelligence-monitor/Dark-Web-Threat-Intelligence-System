@@ -191,6 +191,8 @@ class BridgeSession:
     # -- state helpers -------------------------------------------------
     def _set(self, state: str, detail: str = "", **extra: Any) -> None:
         with _lock:
+            if state in {STATE_LAUNCHING, STATE_WAITING} and not self.state.started_at:
+                self.state.started_at = time.time()
             self.state.state = state
             self.state.detail = detail
             self.state.updated_at = time.time()
