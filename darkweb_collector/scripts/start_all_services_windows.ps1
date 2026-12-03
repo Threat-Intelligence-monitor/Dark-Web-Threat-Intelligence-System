@@ -3522,11 +3522,20 @@ function Prepare-UpdateEnvironment {
 }
 
 function Assert-DarkwebHealth {
+    param([int]$TimeoutSeconds = 180)
     Load-RuntimePorts
-    if (-not (Test-DarkwebStackReady)) {
-        Stop-WithError "Darkweb services did not pass the strict health check. $script:CollectorReadinessError"
+    # Workers publish worker-health/<name>.json a few seconds after start; wait for them
+    # instead of failing the whole update on the first probe.
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        if (Test-DarkwebStackReady) {
+            Write-Info "Darkweb services passed the strict health check"
+            return
+        }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Seconds 3
     }
-    Write-Info "Darkweb services passed the strict health check"
+    Stop-WithError "Darkweb services did not pass the strict health check. $script:CollectorReadinessError"
 }
 
 function Assert-ArtifactReferenceRuntime {

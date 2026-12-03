@@ -1,6 +1,6 @@
 {
   "name": "threat-intelligence-dashboard",
-  "version": "20261203.2",
+  "version": "20261203.3",
   "private": true,
   "type": "module",
   "scripts": {

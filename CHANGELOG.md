@@ -1,5 +1,12 @@
 # 更新记录
 
+## v20261203.3 - 2026-12-03
+
+发布分支：`main`
+
+- 修复热更新回滚：启动后不再只探一次健康检查，改为最多等待 180 秒（每 3 秒重试），等各 worker 写出 `worker-health/<name>.json` 后再判定。此前 worker 尚未就绪就会被判「strict health check」失败并回滚。
+- 验证：脚本语法检查 0 错误；`pytest darkweb_collector/tests -q` 119 项通过。
+
 ## v20261203.2 - 2026-12-03
 
 发布分支：`main`
