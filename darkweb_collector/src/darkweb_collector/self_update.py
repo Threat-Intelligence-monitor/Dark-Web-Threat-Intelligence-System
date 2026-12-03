@@ -989,4 +989,14 @@ def start_self_update() -> dict[str, Any]:
             raise SelfUpdateError(str(exc)) from exc
 
         state["pid"] = process.pid
+        try:
+            _log_path().parent.mkdir(parents=True, exist_ok=True)
+            with _log_path().open("a", encoding="utf-8") as log:
+                log.write(
+                    f"\n[{_now_iso()}] helper spawned pid={process.pid} job_id={job_id} "
+                    f"target={state.get('target_version') or ''} python={sys.executable}\n"
+                )
+                log.flush()
+        except OSError:
+            pass
         return _write_update_status(state)
