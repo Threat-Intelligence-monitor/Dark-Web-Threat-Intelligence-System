@@ -1,16 +1,24 @@
 # 更新记录
 
+## v20261203.2 - 2026-12-03
+
+发布分支：`main`
+
+- 修复热更新在 `Building optimized dashboard assets` 阶段失败：Vite 构建改用 4 GB Node 堆（`NODE_OPTIONS=--max-old-space-size=4096`），此前在 512 MB 默认堆上会 `JavaScript heap out of memory`。
+- 修复热更新因 Playwright 浏览器「文件存在但启动失败」而中止：改为告警并复用现有运行时，不再阻止更新。
+- 修复 `Get-ProcessRows` 在 CIM/WMI 偶发失败时直接退出：改为最多 3 次重试（间隔 1–3 秒）。
+- 验证：脚本语法检查 0 错误；`pytest darkweb_collector/tests -q` 119 项通过。
+
 ## v20261203.1 - 2026-12-03
 
 发布分支：`main`
 
-- 登录桥等待时长从 10 分钟改为 6 小时（`DARKWEB_BRIDGE_TIMEOUT` 可调），并且**超时不再关窗口**：你随时登录完，点一次「抓取会话」就把会话补抓下来。
-- 新增「抓取会话」：`POST /api/collector/logins/{site}/bridge/capture` 从已经打开的 Edge 窗口直接取 `storage_state` 并落盘，不再依赖「窗口开着的时候就登录完」。
-- 桥启动前先清理同 profile 的残留 Edge（`_kill_profile_edge`），避免旧进程占着 profile 目录导致新窗口起不来；CDP 连接改为 3 次重试。
-- 桥写日志 `<data_root>/logs/edge-bridge.log`：PsExec 返回码、调试端口轮询、连接尝试、抓到的 cookie 数，出问题可直接看。
-- 修 `elapsed_seconds` 恒为 0（`started_at` 在窗口打开时未赋值）。
+- 登录桥等待时长：10 分钟 → 6 小时（`DARKWEB_BRIDGE_TIMEOUT`，单位秒）；超时不再关闭 Edge 窗口。
+- 新增 `POST /api/collector/logins/{site}/bridge/capture`：从已打开的 Edge 窗口读取 `storage_state` 并写入 `browser-state/<site>/`；控制台登录态表新增「抓取会话」按钮。
+- 桥启动前清理同 profile 的残留 Edge 进程；CDP 连接失败自动重试 3 次（间隔 3 秒）。
+- 新增日志 `<data_root>/logs/edge-bridge.log`：PsExec 返回码、调试端口轮询、连接尝试、抓取的 cookie 数。
+- 修复桥状态 `elapsed_seconds` 恒为 0。
 - 验证：`pytest darkweb_collector/tests -q` 119 项通过；ruff 干净。
-
 ## v20261203 - 2026-12-03
 
 发布分支：`main`

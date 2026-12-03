@@ -19,6 +19,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+# Vite needs more than Node's default heap on a busy collector host.
+if (-not $env:NODE_OPTIONS -or $env:NODE_OPTIONS -notmatch 'max-old-space-size') {
+    $env:NODE_OPTIONS = ((@($env:NODE_OPTIONS, '--max-old-space-size=4096') | Where-Object { $_ }) -join ' ')
+}
 if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
     $utilityModules = @(
         (Join-Path $PSHOME "Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"),
@@ -2014,11 +2018,21 @@ function Stop-ManagedDashboardProcesses {
 }
 
 function Get-ProcessRows {
-    try {
-        return @(Get-CimInstance Win32_Process -ErrorAction Stop)
-    }
-    catch {
-        return @(Get-WmiObject Win32_Process -ErrorAction Stop)
+    # WMI/CIM can fail transiently on a loaded host; retry before giving up.
+    $attempts = 3
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        try {
+            return @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        }
+        catch {
+            try {
+                return @(Get-WmiObject Win32_Process -ErrorAction Stop)
+            }
+            catch {
+                if ($attempt -eq $attempts) { throw }
+                Start-Sleep -Seconds $attempt
+            }
+        }
     }
 }
 
@@ -3076,7 +3090,8 @@ function Ensure-PlaywrightRuntime {
     }
     $launchFailure = $script:PlaywrightRuntimeError
     if (Test-PlaywrightBrowsers -FilesOnly) {
-        Stop-WithError "Existing Playwright browser files cannot launch; preserving them without downloading replacements. $launchFailure"
+        Write-Warn "Existing Playwright browser files cannot launch right now; reusing them without downloading replacements. $launchFailure"
+        return
     }
     Write-Info "Installing Playwright browser runtimes"
     $previousGc = [Environment]::GetEnvironmentVariable("PLAYWRIGHT_SKIP_BROWSER_GC", "Process")
