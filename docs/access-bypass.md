@@ -294,3 +294,10 @@ python -m darkweb_collector.edge_bridge open cracked
 ### 12.4 为什么不干脆全走桥
 
 桥依赖交互桌面，同一时间只适合处理少量站点，而且窗口是可见的。日常抓取仍然走无头路由（快、可并发）；桥只在「会话过期且登录页必需真人」时用，频率大约每 1–2 周一次。
+- `POST /api/collector/logins/{site}/bridge/capture` —— 从已经打开的 Edge 窗口补抓会话（窗口超时后仍有效）。
+
+### 12.5 超时与排错
+
+- 等待时长默认 6 小时（`DARKWEB_BRIDGE_TIMEOUT` 秒），超时**不会关窗口**，登录完点「抓取会话」即可补抓。
+- 每次启动/连接都会写 `<data_root>/logs/edge-bridge.log`：PsExec 返回码、调试端口轮询、CDP 连接尝试次数、抓到的 cookie 数。
+- 报 `Edge did not expose its debugging port` 通常是交互会话不在了（`query session` 看 session 2 是否还在），或同 profile 的残留 Edge 占着目录——先点「关闭窗口」再重开。

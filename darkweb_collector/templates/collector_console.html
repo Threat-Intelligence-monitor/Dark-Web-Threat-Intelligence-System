@@ -119,7 +119,7 @@
             <button id="logins-refresh" type="button">刷新全部</button>
           </div>
         </div>
-        <p class="note">「刷新」会让服务端用已保存的账号重新登录该站；登录页有强挑战的站点会返回「需要人工」，这时请点「打开窗口」，在服务器的交互桌面上用真实 Edge 登录一次（每 1–2 周一次即可）。</p>
+        <p class="note">「刷新」会让服务端用已保存的账号重新登录该站；登录页有强挑战的站点会返回「需要人工」，这时请点「打开窗口」，在服务器的交互桌面上用真实 Edge 登录一次（每 1–2 周一次即可）；若窗口开过之后才登录成功，点「抓取会话」即可补抓。</p>
         <p class="note" id="refresh-policy">自动续期：读取中…</p>
         <div class="table-wrap">
           <table>
@@ -319,6 +319,12 @@
         bridge.disabled = busy;
         bridge.addEventListener('click', () => bridgeLogin(item.site_name));
         actionCell.append(bridge);
+        const capture = node('button', '抓取会话', 'ghost');
+        capture.type = 'button';
+        capture.dataset.site = item.site_name;
+        capture.disabled = busy;
+        capture.addEventListener('click', () => bridgeCapture(item.site_name));
+        actionCell.append(capture);
         const bridgeState = bridgeStates[item.site_name];
         if (bridgeState && bridgeState.detail) {
           const hint = node('div', bridgeState.detail, 'note');
@@ -375,6 +381,19 @@
       }
       renderLogins({ items: loginItems });
       pollBridge(site);
+    }
+
+    async function bridgeCapture(site) {
+      bridgeStates[site] = { state: 'waiting', detail: '正在从已打开的窗口抓取会话…' };
+      renderLogins({ items: loginItems });
+      try {
+        const payload = await request(`/api/collector/logins/${site}/bridge/capture`, { method: 'POST', body: JSON.stringify({}) });
+        bridgeStates[site] = payload;
+        if (payload.state === 'authenticated') await loadLogins();
+      } catch (err) {
+        bridgeStates[site] = { state: 'failed', detail: String(err.message || err) };
+      }
+      renderLogins({ items: loginItems });
     }
 
     function pollBridge(site) {

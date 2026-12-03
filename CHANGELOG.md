@@ -1,5 +1,16 @@
 # 更新记录
 
+## v20261203.1 - 2026-12-03
+
+发布分支：`main`
+
+- 登录桥等待时长从 10 分钟改为 6 小时（`DARKWEB_BRIDGE_TIMEOUT` 可调），并且**超时不再关窗口**：你随时登录完，点一次「抓取会话」就把会话补抓下来。
+- 新增「抓取会话」：`POST /api/collector/logins/{site}/bridge/capture` 从已经打开的 Edge 窗口直接取 `storage_state` 并落盘，不再依赖「窗口开着的时候就登录完」。
+- 桥启动前先清理同 profile 的残留 Edge（`_kill_profile_edge`），避免旧进程占着 profile 目录导致新窗口起不来；CDP 连接改为 3 次重试。
+- 桥写日志 `<data_root>/logs/edge-bridge.log`：PsExec 返回码、调试端口轮询、连接尝试、抓到的 cookie 数，出问题可直接看。
+- 修 `elapsed_seconds` 恒为 0（`started_at` 在窗口打开时未赋值）。
+- 验证：`pytest darkweb_collector/tests -q` 119 项通过；ruff 干净。
+
 ## v20261203 - 2026-12-03
 
 发布分支：`main`

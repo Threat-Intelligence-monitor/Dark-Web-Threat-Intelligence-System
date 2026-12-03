@@ -1589,6 +1589,15 @@ def collector_login_bridge_close(request: Request, site_name: str) -> dict:
     return edge_bridge.close(site_name)
 
 
+@app.post("/api/collector/logins/{site_name}/bridge/capture")
+def collector_login_bridge_capture(request: Request, site_name: str) -> dict:
+    """Grab the session from an Edge window that is already open (e.g. after a timeout)."""
+    _require_collector_access(request)
+    from darkweb_collector import edge_bridge
+
+    return edge_bridge.capture(site_name)
+
+
 @app.get("/api/sites/{site_name}/cookie")
 def get_site_cookie(site_name: str) -> dict:
     try:

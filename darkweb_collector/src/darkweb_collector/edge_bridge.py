@@ -36,7 +36,7 @@ DEFAULT_EDGE_PATH = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.e
 DEFAULT_EDGE_PATH_X64 = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
 DEFAULT_SESSION = 2
 DEFAULT_PORT = 9300
-DEFAULT_LOGIN_TIMEOUT = 600.0
+DEFAULT_LOGIN_TIMEOUT = float(os.environ.get("DARKWEB_BRIDGE_TIMEOUT", str(6 * 3600)))
 STATE_IDLE = "idle"
 STATE_LAUNCHING = "launching"
 STATE_WAITING = "waiting"
@@ -132,6 +132,19 @@ def _wait_devtools(port: int, deadline: float) -> bool:
     return False
 
 
+def _bridge_log(site_name: str, message: str) -> None:
+    """Append a line to <data_root>/logs/edge-bridge.log (best effort)."""
+    logger.info("edge bridge %s: %s", site_name, message)
+    try:
+        log_dir = user_data_root() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+        with (log_dir / "edge-bridge.log").open("a", encoding="utf-8") as handle:
+            handle.write(f"{stamp} [{site_name}] {message}\n")
+    except Exception:  # pragma: no cover - logging must never break the bridge
+        pass
+
+
 def _launch_command(site_name: str, url: str, port: int) -> list[str]:
     exe = psexec_path()
     edge = edge_path()
@@ -207,11 +220,21 @@ class BridgeSession:
     def _connect(self) -> None:
         from playwright.sync_api import sync_playwright
 
+        last_error: Exception | None = None
         if self._playwright is None:
             self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{self.state.port}"
-        )
+        for attempt in range(1, 4):
+            try:
+                self._browser = self._playwright.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{self.state.port}"
+                )
+                break
+            except Exception as exc:  # driver hiccups are common right after launch
+                last_error = exc
+                _bridge_log(self.site_name, f"connect attempt {attempt} failed: {exc}")
+                time.sleep(3.0)
+        else:
+            raise RuntimeError(f"could not attach to Edge on port {self.state.port}: {last_error}")
         contexts = self._browser.contexts
         self._context = contexts[0] if contexts else self._browser.new_context()
         pages = self._context.pages
@@ -236,22 +259,51 @@ class BridgeSession:
         port = base_port() + (zlib.crc32(self.site_name.encode("utf-8")) % 40)
         self._set(STATE_LAUNCHING, "starting Edge in the interactive session", port=port, url=url)
         profile_dir(self.site_name).mkdir(parents=True, exist_ok=True)
+        _kill_profile_edge(self.site_name)
+        time.sleep(1.0)
         command = _launch_command(self.site_name, url, port)
-        logger.info("edge bridge launch: %s", " ".join(command[:6]))
-        subprocess.run(
-            command,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-        )
+        _bridge_log(self.site_name, f"launch: {' '.join(command)}")
+        try:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            _bridge_log(
+                self.site_name,
+                f"psexec rc={result.returncode} out={result.stdout[-400:]} err={result.stderr[-400:]}",
+            )
+        except Exception as exc:  # pragma: no cover - psExec missing/blocked
+            _bridge_log(self.site_name, f"psexec failed to start: {exc}")
+            self._set(STATE_FAILED, f"could not start Edge: {exc}")
+            raise
         deadline = time.monotonic() + timeout_seconds
         if not _wait_devtools(port, deadline):
-            self._set(STATE_FAILED, "Edge did not expose its debugging port")
+            _bridge_log(self.site_name, "devtools port never opened")
+            self._set(
+                STATE_FAILED,
+                "Edge did not expose its debugging port; is the interactive session still there?",
+            )
             raise RuntimeError("Edge did not expose its debugging port")
         self._set(STATE_LAUNCHING, "connecting to Edge over CDP", port=port, url=url)
         self._connect()
+        _bridge_log(self.site_name, "attached over CDP")
         self._set(STATE_WAITING, "waiting for you to finish the sign-in in the open window")
+
+    def attach(self) -> dict[str, Any]:
+        """Reuse an Edge window that is already open and grab its session now."""
+        port = base_port() + (zlib.crc32(self.site_name.encode("utf-8")) % 40)
+        self.state.port = port
+        if not _wait_devtools(port, time.monotonic() + 15):
+            _bridge_log(self.site_name, "capture requested but no Edge window is listening")
+            self._set(STATE_FAILED, "no Edge window is open for this site")
+            return self.status()
+        if self._browser is None or self._context is None:
+            self._connect()
+        _bridge_log(self.site_name, "capturing the session from the open window")
+        return self._capture()
 
     def wait_for_login(self, *, timeout_seconds: float = DEFAULT_LOGIN_TIMEOUT) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_seconds
@@ -264,7 +316,11 @@ class BridgeSession:
             if marker:
                 return self._capture()
             time.sleep(2.0)
-        self._set(STATE_FAILED, "timed out waiting for the sign-in")
+        _bridge_log(self.site_name, "sign-in wait timed out; keeping the window open")
+        self._set(
+            STATE_FAILED,
+            "timed out waiting for the sign-in (the window stays open, use 抓取会话)",
+        )
         return self.status()
 
     def _capture(self) -> dict[str, Any]:
@@ -295,6 +351,7 @@ class BridgeSession:
             )
         except Exception as exc:  # pragma: no cover - disk hiccups
             logger.warning("edge bridge could not persist the session: %s", exc)
+        _bridge_log(self.site_name, f"captured {len(cookies)} cookies for {origin}")
         self._set(
             STATE_AUTHENTICATED,
             "session captured",
@@ -394,6 +451,11 @@ def close(site_name: str) -> dict[str, Any]:
     session = session_for(site_name)
     session.close()
     return session.status()
+
+
+def capture(site_name: str) -> dict[str, Any]:
+    """Grab the session from an Edge window that is already open."""
+    return session_for(site_name).attach()
 
 
 def status(site_name: str) -> dict[str, Any]:
