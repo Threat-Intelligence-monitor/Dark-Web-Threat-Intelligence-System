@@ -226,7 +226,9 @@ def normalize_darkforums_timestamp(value: str | None, *, collected_at_utc: str |
     return ""
 
 
-def parse_darkforums_list(url: str, html: str, max_topics: int = 5) -> dict:
+def parse_darkforums_list(
+    url: str, html: str, max_topics: int = 5, *, site_name: str = "darkforums"
+) -> dict:
     """
     Parse DarkForums list page to extract topic information
     
@@ -300,7 +302,7 @@ def parse_darkforums_list(url: str, html: str, max_topics: int = 5) -> dict:
     _debug_log(f"[{time.strftime('%H:%M:%S')}] List parsing completed in {end_time - start_time:.2f}s, found {len(topics)} topics")
     
     return {
-        "site_name": "darkforums",
+        "site_name": site_name,
         "source_url": url,
         "domain": domain,
         "title": title,
@@ -346,7 +348,7 @@ def raise_if_hidden_post(content: str, html: str) -> None:
         raise CollectionFailure("restricted", "post body only contains an access or interaction prompt")
 
 
-def parse_darkforums_detail(url: str, html: str) -> dict:
+def parse_darkforums_detail(url: str, html: str, *, site_name: str = "darkforums") -> dict:
     """
     Parse DarkForums detail page to extract post content and metadata
     """
@@ -418,7 +420,7 @@ def parse_darkforums_detail(url: str, html: str) -> dict:
     collected_at_utc = datetime.now(timezone.utc).isoformat()
 
     return {
-        "site_name": "darkforums",
+        "site_name": site_name,
         "source_url": url,
         "domain": domain,
         "title": title,
@@ -633,7 +635,13 @@ def _syndication_media(content_html: str, base_url: str) -> tuple[list, list]:
     return attachments, media_links
 
 
-def parse_darkforums_syndication(xml_text: str, *, base_url: str = "", max_topics: int = 40) -> dict:
+def parse_darkforums_syndication(
+    xml_text: str,
+    *,
+    base_url: str = "",
+    max_topics: int = 40,
+    site_name: str = "darkforums",
+) -> dict:
     """Parse the MyBB syndication feed into the same topic shape as the listing parser.
 
     The feed carries the first post body of the newest threads. Those bodies are
@@ -694,7 +702,7 @@ def parse_darkforums_syndication(xml_text: str, *, base_url: str = "", max_topic
             break
 
     return {
-        "site_name": "darkforums",
+        "site_name": site_name,
         "source_url": source_url,
         "domain": _extract_domain(source_url),
         "title": channel_title,
@@ -704,7 +712,13 @@ def parse_darkforums_syndication(xml_text: str, *, base_url: str = "", max_topic
     }
 
 
-def build_darkforums_feed_detail(url: str, item: dict, *, collected_at_utc: str | None = None) -> dict:
+def build_darkforums_feed_detail(
+    url: str,
+    item: dict,
+    *,
+    collected_at_utc: str | None = None,
+    site_name: str = "darkforums",
+) -> dict:
     """Build a detail payload from a cached feed item, shaped like parse_darkforums_detail."""
     collected_at = collected_at_utc or datetime.now(timezone.utc).isoformat()
     content = str(item.get("content") or "").strip()
@@ -719,7 +733,7 @@ def build_darkforums_feed_detail(url: str, item: dict, *, collected_at_utc: str 
     ]
     media_links = [str(link) for link in item.get("media_links") or []]
     return {
-        "site_name": "darkforums",
+        "site_name": site_name,
         "source_url": url,
         "domain": _extract_domain(url),
         "title": title,
@@ -747,13 +761,14 @@ def render_darkforums_feed_document(detail: dict) -> str:
     evidence panel readable instead of showing a bare HTML fragment.
     """
     stored = bool(detail.get("stored"))
+    source_url = str(detail.get("source_url") or "")
     return render_mirror_document(
         title=str(detail.get("title") or ""),
         author=str(detail.get("author") or ""),
         published=str(detail.get("timestamp") or detail.get("published_at_utc") or ""),
-        source_url=str(detail.get("source_url") or ""),
+        source_url=source_url,
         body=str(detail.get("content") or ""),
-        site_label="darkforums.as",
+        site_label=urlparse(source_url).netloc or "darkforums.as",
         banner=(
             "源站页面拒绝访问，正文取自已保存的采集结果，版式为本地还原"
             if stored

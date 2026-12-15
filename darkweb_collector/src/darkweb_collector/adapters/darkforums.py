@@ -107,6 +107,7 @@ def _store_feed_topics(output_dir: Path, topics: list[dict], feed_url: str) -> N
 
 class DarkforumsAdapter(SiteAdapter):
     site_name = "darkforums"
+    feed_default_host = "darkforums.as"
     supports_frontier = True
     list_parser = staticmethod(parse_darkforums_list)
     detail_parser = staticmethod(parse_darkforums_detail)
@@ -192,7 +193,7 @@ class DarkforumsAdapter(SiteAdapter):
             parsed = urlparse(seed)
             if parsed.scheme and parsed.netloc:
                 return f"{parsed.scheme}://{parsed.netloc}{SYNDICATION_DEFAULT_PATH}"
-        return f"https://darkforums.as{SYNDICATION_DEFAULT_PATH}"
+        return f"https://{self.feed_default_host}{SYNDICATION_DEFAULT_PATH}"
 
     def _fetch_feed_xml(self, config: SiteConfig, feed_url: str) -> str:
         """Fetch the feed over HTTP first, then through the browser.
@@ -224,7 +225,9 @@ class DarkforumsAdapter(SiteAdapter):
         """
         feed_url = self._feed_url(config)
         xml_text = self._fetch_feed_xml(config, feed_url)
-        parsed = parse_darkforums_syndication(xml_text, base_url=feed_url, max_topics=FEED_TOPIC_LIMIT)
+        parsed = parse_darkforums_syndication(
+            xml_text, base_url=feed_url, max_topics=FEED_TOPIC_LIMIT, site_name=self.site_name
+        )
         topics = parsed["topics"]
         if not topics:
             raise CollectionFailure("parse", "darkforums feed returned no topics")
@@ -265,7 +268,7 @@ class DarkforumsAdapter(SiteAdapter):
         if time.time() - float(item.get("cached_at") or 0) > FEED_CACHE_TTL_SECONDS:
             return None
         try:
-            detail = build_darkforums_feed_detail(url, item)
+            detail = build_darkforums_feed_detail(url, item, site_name=self.site_name)
         except CollectionFailure:
             return None
         metadata = dict(detail_task.metadata)

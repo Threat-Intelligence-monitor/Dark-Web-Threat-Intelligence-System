@@ -80,6 +80,7 @@ DEFAULT_ENGINES: dict[str, dict[str, str]] = {
 # generic form shape rather than being refused a login attempt.
 SITE_ENGINES = {
     "darkforums": "mybb",
+    "darkforumsru": "mybb",
     "breachforums": "mybb",
     "cracked": "mybb",
     "leakforum": "mybb",
@@ -884,6 +885,7 @@ def start_login_all(*, headless: bool = True) -> list[str]:
 # import cannot accidentally create a site the scheduler does not know.
 SITE_HOSTS = {
     "darkforums.as": "darkforums",
+    "darkforums.ru": "darkforumsru",
     "raidforums.im": "raidforums",
     "bf.st": "breachforums",
     "breachforums.st": "breachforums",

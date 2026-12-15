@@ -49,6 +49,7 @@
     },
     {
       "site_name": "darkforums",
+      "display_name": "DarkForums（旧站 darkforums.as）",
       "enabled": true,
       "seed_urls": [
         "https://darkforums.as/Forum-Databases",
@@ -64,6 +65,31 @@
       "max_detail_pages_per_run": 10,
       "cooldown_seconds": 900,
       "output_dir": "output/darkforums",
+      "dedupe_window_minutes": 180,
+      "recent_pages_per_run": 1,
+      "backfill_pages_per_run": 5,
+      "frontier_max_pending": 500,
+      "max_concurrent_details": 1,
+      "render_wait_seconds": 12
+    },
+    {
+      "site_name": "darkforumsru",
+      "display_name": "DarkForums（新站 darkforums.ru）",
+      "enabled": true,
+      "seed_urls": [
+        "https://darkforums.ru/Forum-Databases",
+        "https://darkforums.ru/Forum-Other-Leaks",
+        "https://darkforums.ru/Forum-Sellers-Place",
+        "https://darkforums.ru/Forum-Leaks-Market"
+      ],
+      "seed_fetch_mode": "browser",
+      "detail_fetch_mode": "browser",
+      "browser_queue": "browser_public",
+      "profile": "hot",
+      "max_topics_per_run": 20,
+      "max_detail_pages_per_run": 10,
+      "cooldown_seconds": 900,
+      "output_dir": "output/darkforumsru",
       "dedupe_window_minutes": 180,
       "recent_pages_per_run": 1,
       "backfill_pages_per_run": 5,

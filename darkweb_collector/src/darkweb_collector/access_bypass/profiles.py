@@ -57,6 +57,18 @@ BUILTIN_DEFAULTS: dict[str, dict[str, Any]] = {
                  "('Checking your browser | DarkForums'); TLS impersonation passes, "
                  "login-only sections report auth_required",
     },
+    "darkforumsru": {
+        "hosts": ["darkforums.ru"],
+        "protection": "cloudflare",
+        "impersonate": "chrome",
+        "header_profile": "chrome",
+        "browser_engine": "chromium",
+        "stealth": "full",
+        "challenge_wait_seconds": 30.0,
+        "clearance_ttl_seconds": 1800.0,
+        "notes": "darkforums.as moved to darkforums.ru; same MyBB layout and "
+                 "Cloudflare managed challenge, /syndication.php stays open",
+    },
     "cracked": {
         "hosts": ["cracked.st"],
         "protection": "cloudflare",
