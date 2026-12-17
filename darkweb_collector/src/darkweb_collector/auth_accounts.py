@@ -16,6 +16,7 @@ from darkweb_collector.runtime import default_db_path
 
 ASSIGNABLE_MODULES = (
     "intelligence_search",
+    "ai_assistant",
     "ransomware",
     "data_leak",
     "vulnerability_alerts",

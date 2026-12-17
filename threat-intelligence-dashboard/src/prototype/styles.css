@@ -2880,6 +2880,7 @@ h1, h2, h3, h4 { font-weight: 650; letter-spacing: 0; }
 .intel-result-thumb.thumb-ransomware svg { width: 24px; height: 24px; stroke-linecap: round; stroke-linejoin: round; }
 .intel-result-thumb.thumb-leak { background: var(--warning-soft); color: var(--warning); }
 .intel-result-thumb.thumb-vulnerability { background: var(--accent-soft); color: var(--accent); }
+.intel-result-thumb.thumb-telegram { background: var(--accent-soft); color: var(--accent); }
 .intel-result-copy { min-width: 0; padding: 18px 24px 18px 0; }
 .intel-result-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .intel-result-meta time { color: var(--fg); }

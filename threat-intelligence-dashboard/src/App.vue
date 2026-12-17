@@ -4,7 +4,7 @@
       v-if="route.meta.layout === 'prototype-vue'"
       :key="String(route.name || route.path)"
       :page-id="`vue:${String(route.name || route.path)}`"
-      page-class="page-vue-module"
+      :page-class="route.name === 'AiAssistant' ? 'page-vue-module page-ai-assistant' : 'page-vue-module'"
     >
       <component :is="Component" />
     </PrototypeVueShell>

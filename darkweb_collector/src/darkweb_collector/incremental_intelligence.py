@@ -16,7 +16,7 @@ from darkweb_collector import intelligence_changes as changes
 from darkweb_collector import normalized_intelligence as n
 from darkweb_collector import search_index
 from darkweb_collector.db import upsert_normalized_intelligence_cache_state
-from darkweb_collector.search_schema import event_report_time
+from darkweb_collector.search_schema import event_report_time, normalize_event_time
 
 
 SOURCE_TYPES = ("forum_details", "victims", "ransomware_live_victims", "vulnerability_records")
@@ -25,7 +25,7 @@ _COLUMNS = (
     "event_type", "category", "leak_type", "title", "attacker", "victim", "victim_key",
     "industry", "region", "disclosure_time", "severity", "risk_score", "source_url",
     "detail_text", "mirror_resources_json", "screenshot_resources_json", "json_preview_url",
-    "risk_reasons_json", "event_metadata_json", "updated_at", "report_time",
+    "risk_reasons_json", "event_metadata_json", "updated_at", "report_time", "disclosure_sort_time",
 )
 
 
@@ -476,6 +476,7 @@ def _serialize(event, previous, updated_at):
         json_preview_url=str(event.get("json_preview_url") or (previous or {}).get("json_preview_url") or ""),
         risk_reasons_json=n._json_dumps(event["metadata"].get("risk_reasons") or []), event_metadata_json=n._json_dumps(metadata), updated_at=updated_at)
     row["report_time"] = event_report_time(row)
+    row["disclosure_sort_time"] = normalize_event_time(row["disclosure_time"])
     return row
 
 

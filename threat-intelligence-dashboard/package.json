@@ -1,6 +1,6 @@
 {
   "name": "threat-intelligence-dashboard",
-  "version": "20261203.5",
+  "version": "20261217.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "docx": "^9.0.3",
     "echarts": "^5.5.0",
     "element-plus": "^2.6.3",
+    "markdown-it": "^14.3.1",
     "pinia": "^2.1.7",
     "vue": "^3.4.21",
     "vue-echarts": "^6.6.9",

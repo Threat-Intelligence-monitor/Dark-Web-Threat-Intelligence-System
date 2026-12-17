@@ -29,6 +29,9 @@
               <path d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
+          <nav v-if="$route.meta.breadcrumb" class="detail-breadcrumb" aria-label="当前位置">
+            <span>{{ $route.meta.breadcrumb[0] }}</span><span>/</span><strong>{{ $route.meta.breadcrumb[1] }}</strong>
+          </nav>
           <div class="header-actions">
             <span class="app-version">版本 <strong>v20260901.1.0</strong></span>
             <span class="avatar">个人</span>

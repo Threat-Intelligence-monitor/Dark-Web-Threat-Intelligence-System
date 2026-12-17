@@ -27,6 +27,8 @@ _POOL_IDENTITY_TABLES: dict[tuple[str, str, str, str], frozenset[str]] = {}
 _POOL_GATES: dict[tuple[str, str, str, str], BoundedSemaphore] = {}
 _RUNTIME_SCHEMA_MIGRATION = "runtime_collector_schema_v1"
 _RUNTIME_TABLE_COLUMNS = {
+    "ai_assistant_chats": "id owner username title scopes_json created_at updated_at",
+    "ai_assistant_runs": "id conversation_id question status stage lease_token lease_until plan_json evidence_json coverage_json answer error report created_at completed_at",
     "crawl_frontier": "site_name target_url section discovery_lane metadata_json observed_version fetched_version claimed_version artifacts_complete status lease_token lease_until next_retry first_seen_at observed_at updated_at last_claimed_at last_error failure_streak retired_at retire_reason",
     "crawl_frontier_admission": "site_name updated_at",
     "crawl_page_cursors": "site_name source_url next_page last_signature completed_at updated_at",
@@ -35,8 +37,8 @@ _RUNTIME_TABLE_COLUMNS = {
     "crawl_source_request_control": "site_name request_at",
     "crawl_detail_site_control": "site_name failure_kind next_retry updated_at",
     "crawl_detail_results": "job_id site_name target_url outcome new_count updated_count unchanged_count finished_at",
-    "normalized_intelligence_events": "report_time",
-    "intelligence_search_documents": "event_id fingerprint search_text event_type report_time severity_rank risk_score text_length grams",
+    "normalized_intelligence_events": "report_time disclosure_sort_time",
+    "intelligence_search_documents": "event_id fingerprint search_text event_type report_time disclosure_sort_time severity_rank risk_score text_length grams",
     "intelligence_search_state": "id source_signature event_count refreshed_at",
     "intelligence_search_pending": "id token",
     "intelligence_source_changes": "source_type source_id revision published_revision operation priority queued_at",
@@ -54,9 +56,11 @@ _RUNTIME_TABLE_COLUMNS = {
     "collector_queue_snapshots": "sampled_at pending_recent pending_backfill",
 }
 _RUNTIME_INDEXES = """
+idx_ai_chats_owner idx_ai_runs_chat idx_ai_runs_queue
 idx_crawl_frontier_pending idx_crawl_frontier_section idx_detail_control_owner
 idx_detail_control_active idx_detail_control_activity idx_detail_results_finished
 idx_victim_details_victim_id idx_intelligence_report_order idx_intelligence_report_order_type
+idx_intelligence_disclosure_order idx_intelligence_disclosure_order_type
 idx_intelligence_severity_order idx_intelligence_severity_order_type idx_intelligence_search_grams
 idx_intelligence_source_changes_pending idx_projection_candidate_identity idx_projection_country
 idx_projection_industry_context idx_projection_actor idx_projection_victim idx_projection_industry
@@ -71,7 +75,7 @@ _RUNTIME_TRIGGER_TABLES = "forum_details victims ransomware_live_victims vulnera
 def _runtime_schema_fingerprint(cursor=None) -> str:
     # Also invalidate existing trigger functions when their implementation changes.
     digest = sha256()
-    for name in ("postgres_backend", "crawl_frontier", "detail_lifecycle", "search_schema",
+    for name in ("postgres_backend", "crawl_frontier", "detail_lifecycle", "search_schema", "ai_store",
                  "search_index", "intelligence_changes", "incremental_intelligence", "collector_metrics"):
         source = Path(__file__).with_name(name + ".py").read_text(encoding="utf-8")
         digest.update((name + "\n" + source.replace("\r\n", "\n").replace("\r", "\n")).encode("utf-8"))
@@ -464,6 +468,8 @@ def _get_pool(
                             ensure_change_schema(cursor, postgres=True)
                             ensure_incremental_projection_schema(cursor, postgres=True)
                             from darkweb_collector.collector_metrics import ensure_metrics_schema
+                            from darkweb_collector.ai_store import ensure_ai_schema
+                            ensure_ai_schema(cursor)
                             ensure_metrics_schema(cursor, postgres=True)
                             if not _runtime_schema_ready(cursor):
                                 raise PostgreSQLBackendError("PostgreSQL runtime schema is incomplete; initialization was rolled back")

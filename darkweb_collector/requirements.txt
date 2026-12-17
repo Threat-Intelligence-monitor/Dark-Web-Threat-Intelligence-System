@@ -11,6 +11,10 @@ wecom-aibot-sdk>=1.0.8,<2
 PyJWT[crypto]>=2.9,<3
 psutil>=5.9,<8
 psycopg2-binary>=2.9,<3
+Telethon>=1.36,<2
+python-socks[asyncio]>=2.4,<3
+Pillow>=11,<13
+pypdf>=7.1.1,<8
 # Optional: real TLS/HTTP2 fingerprints for the access-bypass HTTP route.
 # Without it the collector falls back to curl.exe, which cannot impersonate a
 # browser fingerprint and is refused by Cloudflare/DDoS-Guard on several sites.

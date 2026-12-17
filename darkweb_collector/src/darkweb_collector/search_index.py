@@ -1,24 +1,25 @@
 """Transactional substring candidates, with the original SQL LIKE as final authority."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from time import perf_counter
 from uuid import uuid4
 
-from darkweb_collector.search_schema import event_report_time, MISSING_TIME
+from darkweb_collector.search_schema import (
+    DISCLOSURE_TIME, MISSING_DISCLOSURE_TIME, event_order, event_report_time, normalize_event_time,
+)
 
 FIELDS = ("title", "attacker", "victim", "victim_key", "industry", "region",
           "source_site_name", "category", "detail_text", "source_url", "event_metadata_json")
 SEARCH_TEXT = "LOWER(" + " || ' ' || ".join(f"COALESCE({field}, '')" for field in FIELDS) + ")"
 SEARCH_EXPRESSION = SEARCH_TEXT
 KINDS = ("data_leak", "ransomware", "vulnerability")
-ORDERS = {
-    "latest": f"{MISSING_TIME} ASC, report_time DESC, event_id DESC",
-    "oldest": f"{MISSING_TIME} ASC, report_time ASC, event_id ASC",
-    "severity": f"severity_rank DESC, risk_score DESC, {MISSING_TIME} ASC, report_time DESC, event_id DESC",
-    "risk": f"risk_score DESC, {MISSING_TIME} ASC, report_time DESC, event_id DESC",
-}
+ORDERS = event_order(DISCLOSURE_TIME, MISSING_DISCLOSURE_TIME, "severity_rank")
+METADATA_COLUMNS = ("event_type", "report_time", "disclosure_sort_time", "severity_rank", "risk_score")
+METADATA_FIELDS = ", ".join(METADATA_COLUMNS)
+METADATA_UPDATE = ", ".join(f"{column}=?" for column in METADATA_COLUMNS)
 
 
 def _postgres(connection):
@@ -29,7 +30,8 @@ def ensure_keyword_index_schema(connection, *, postgres=None):
     pg = _postgres(connection) if postgres is None else postgres
     connection.execute("""CREATE TABLE IF NOT EXISTS intelligence_search_documents (
         event_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, search_text TEXT NOT NULL,
-        event_type TEXT NOT NULL, report_time TEXT, severity_rank INTEGER NOT NULL,
+        event_type TEXT NOT NULL, report_time TEXT, disclosure_sort_time TEXT NOT NULL DEFAULT '',
+        severity_rank INTEGER NOT NULL,
         risk_score INTEGER NOT NULL, text_length INTEGER NOT NULL""" + (", grams TEXT[] NOT NULL)" if pg else ")"))
     connection.execute("""CREATE TABLE IF NOT EXISTS intelligence_search_state (
         id INTEGER PRIMARY KEY, source_signature TEXT NOT NULL,
@@ -75,7 +77,7 @@ def _source_metadata(connection):
     after = None
     while True:
         where = "" if after is None else " WHERE event_id > ?"
-        cursor = connection.execute("SELECT event_id, event_type, report_time, severity, risk_score, "
+        cursor = connection.execute("SELECT event_id, event_type, report_time, disclosure_sort_time, severity, risk_score, "
             + fingerprint + " AS fingerprint FROM normalized_intelligence_events"
             + where + " ORDER BY event_id LIMIT 200", () if after is None else (after,))
         try:
@@ -103,7 +105,7 @@ def _upsert_search_document(connection, event_id, fingerprint, values):
     # SQLite LIKE terminates at NUL; the index represents that same haystack.
     effective_text = text if pg else text.split("\x00", 1)[0]
     grams = _grams(effective_text)
-    columns = "event_id, fingerprint, search_text, event_type, report_time, severity_rank, risk_score, text_length"
+    columns = f"event_id, fingerprint, search_text, {METADATA_FIELDS}, text_length"
     if pg:
         columns += ", grams"
     updates = ", ".join(f"{column}=excluded.{column}" for column in columns.split(", ")[1:])
@@ -130,7 +132,7 @@ def sync_search_documents(connection, rows=None):
     _lock(connection)
     pg = _postgres(connection)
     previous = {row["event_id"]: dict(row) for row in connection.execute(
-        "SELECT event_id, fingerprint, event_type, report_time, severity_rank, risk_score "
+        f"SELECT event_id, fingerprint, {METADATA_FIELDS} "
         "FROM intelligence_search_documents").fetchall()}
     database_rows = rows is None
     if database_rows:
@@ -144,16 +146,16 @@ def sync_search_documents(connection, rows=None):
         fingerprint = row["fingerprint"] if database_rows else _fingerprint(row)
         # Normalization and the schema backfill persist the same canonical report time.
         report_time = (row["report_time"] or "") if database_rows else event_report_time(row)
+        disclosure_sort_time = row["disclosure_sort_time"] if database_rows else normalize_event_time(row.get("disclosure_time"))
         severity = {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(str(row["severity"]).lower(), 0)
-        values = (row["event_type"], report_time, severity, row["risk_score"])
+        values = (row["event_type"], report_time, disclosure_sort_time, severity, row["risk_score"])
         old = previous.get(event_id)
         if old is None or old["fingerprint"] != fingerprint:
             changed[event_id] = (fingerprint, values)
-        elif values != tuple(old[key] for key in ("event_type", "report_time", "severity_rank", "risk_score")):
+        elif values != tuple(old[key] for key in METADATA_COLUMNS):
             metadata.append((*values, event_id))
     if metadata:
-        connection.executemany("UPDATE intelligence_search_documents SET event_type=?, "
-                               "report_time=?, severity_rank=?, risk_score=? WHERE event_id=?", metadata)
+        connection.executemany(f"UPDATE intelligence_search_documents SET {METADATA_UPDATE} WHERE event_id=?", metadata)
     removed = previous.keys() - current_ids
     for event_id in removed:
         if not pg:
@@ -179,7 +181,7 @@ def sync_search_document_delta(connection, rows, removed_ids=()):
     for start in range(0, len(ids), 200):
         batch = ids[start:start + 200]
         previous.update((row["event_id"], dict(row)) for row in connection.execute(
-            "SELECT event_id, fingerprint, event_type, report_time, severity_rank, risk_score "
+            f"SELECT event_id, fingerprint, {METADATA_FIELDS} "
             "FROM intelligence_search_documents WHERE event_id IN ("
             + ",".join("?" for _ in batch) + ")", batch).fetchall())
     updated = metadata_updated = deleted = 0
@@ -191,15 +193,16 @@ def sync_search_document_delta(connection, rows, removed_ids=()):
     for event_id, row in rows.items():
         fingerprint = _fingerprint(row)
         severity = {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(str(row["severity"]).lower(), 0)
-        values = (row["event_type"], event_report_time(row), severity, row["risk_score"])
+        values = (row["event_type"], event_report_time(row), normalize_event_time(row.get("disclosure_time")),
+                  severity, row["risk_score"])
         old = previous.get(event_id)
         if old is None or old["fingerprint"] != fingerprint:
             if not _upsert_search_document(connection, event_id, fingerprint, values):
                 raise ValueError("normalized event missing during search delta")
             updated += 1
-        elif values != tuple(old[key] for key in ("event_type", "report_time", "severity_rank", "risk_score")):
-            connection.execute("UPDATE intelligence_search_documents SET event_type=?, report_time=?, "
-                "severity_rank=?, risk_score=? WHERE event_id=?", (*values, event_id))
+        elif values != tuple(old[key] for key in METADATA_COLUMNS):
+            connection.execute(f"UPDATE intelligence_search_documents SET {METADATA_UPDATE} WHERE event_id=?",
+                               (*values, event_id))
             metadata_updated += 1
     _mark_search_pending(connection)
     return {"updated": updated, "metadata_updated": metadata_updated, "deleted": deleted}
@@ -275,16 +278,8 @@ def _query_plan(query, pg):
     return sorted(grams - covered), checks
 
 
-def search_indexed_events(connection, *, query, event_type="", sort="latest", limit=20, page=1, counts=None,
-                          filters=("", ()), recent_since=None):
-    started = perf_counter()
-    if sort not in ORDERS:
-        raise ValueError(f"unsupported normalized intelligence sort: {sort}")
-    if not keyword_index_ready(connection):
-        return None
-    limit = int(limit)
-    if limit < 1:
-        raise ValueError("limit must be positive")
+def indexed_search_filter(connection, query, filters=("", ())):
+    """Build the indexed candidate predicate, retaining the exact LIKE check."""
     grams, checks = _query_plan(query, _postgres(connection))
     parameters, conditions = [], []
     if grams:
@@ -306,20 +301,38 @@ def search_indexed_events(connection, *, query, event_type="", sort="latest", li
         conditions.append(f"event_id IN (SELECT event_id FROM normalized_intelligence_events WHERE {filter_sql})")
         parameters.extend(filter_parameters)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    return where, parameters, bool(grams)
+
+
+@contextmanager
+def prefer_keyword_index(connection, has_grams):
+    # Scanning every decompressed TOAST gram array costs much more than the
+    # planner estimates. Apply the preference only while looking up candidates.
+    restore = has_grams and _postgres(connection) and connection.execute("SHOW enable_seqscan").fetchone()[0] == "on"
+    if restore:
+        connection.execute("SET LOCAL enable_seqscan = off")
+    yield
+    # A failed SELECT aborts the transaction; its rollback restores SET LOCAL.
+    if restore:
+        connection.execute("SET LOCAL enable_seqscan = on")
+
+
+def search_indexed_events(connection, *, query, event_type="", sort="latest", limit=20, page=1, counts=None,
+                          filters=("", ()), recent_since=None):
+    started = perf_counter()
+    if sort not in ORDERS:
+        raise ValueError(f"unsupported normalized intelligence sort: {sort}")
+    if not keyword_index_ready(connection):
+        return None
+    limit = int(limit)
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    where, parameters, has_grams = indexed_search_filter(connection, query, filters)
     # Fetch only narrow matches. Both totals and page selection reuse this result;
     # bodies/JSON are fetched for the selected page alone.
-    previous_seqscan = None
-    if grams and _postgres(connection):
-        previous_seqscan = connection.execute("SHOW enable_seqscan").fetchone()[0]
-        if previous_seqscan == "on":
-            # The planner underprices decompressing every large TOAST gram array.
-            # Prefer GIN only for this candidate lookup, not other application SQL.
-            connection.execute("SET LOCAL enable_seqscan = off")
-    matched = connection.execute("SELECT event_id, event_type, report_time FROM intelligence_search_documents"
-        + where + " ORDER BY " + ORDERS[sort], parameters).fetchall()
-    if previous_seqscan == "on":
-        connection.execute("SET LOCAL enable_seqscan = on")
-    # A failed SELECT aborts the transaction; caller rollback also restores SET LOCAL.
+    with prefer_keyword_index(connection, has_grams):
+        matched = connection.execute("SELECT event_id, event_type, report_time FROM intelligence_search_documents"
+                                     + where + " ORDER BY " + ORDERS[sort], parameters).fetchall()
     result_counts = {kind: 0 for kind in KINDS}
     recent_counts = dict.fromkeys(KINDS, 0)
     selected = []

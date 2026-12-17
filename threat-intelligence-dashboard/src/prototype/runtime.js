@@ -464,6 +464,7 @@ export function initializePrototype() {
     const activePath = (path) => currentPath === path || currentPath.startsWith(`${path}/`) ? ' active' : ''
     const threatLinks = [
       hasModuleAccess(MODULE_KEYS.INTELLIGENCE_SEARCH) && navLink('/intelligence', '情报检索', active('intelligence.html')),
+      hasModuleAccess(MODULE_KEYS.AI_ASSISTANT) && navLink('/ai-assistant', 'AI 情报问答', activePath('/ai-assistant')),
       hasModuleAccess(MODULE_KEYS.RANSOMWARE) && navLink('/ransomware', '勒索情报', active('ransomware.html')),
       hasModuleAccess(MODULE_KEYS.DATA_LEAK) && navLink('/data-leak', '数据泄露情报', active('data-leak.html')),
       hasModuleAccess(MODULE_KEYS.VULNERABILITY_ALERTS) && navLink('/vulnerability-alerts', '漏洞预警', active('vulnerabilities.html')),
@@ -478,7 +479,7 @@ export function initializePrototype() {
     }
     const collectorLinks = hasModuleAccess(MODULE_KEYS.COLLECTOR_CONTROL) ? [
       navLink('/collector-control/overview', '采集总览', activePath('/collector-control/overview')),
-      navLink('/collector-control/sites', '站点管理', active('collector-sites.html')),
+      navLink('/collector-control/sites', '站点管理', activePath('/collector-control/sites')),
       navLink('/collector-control/sync', '同步中心', active('collector-sync.html')),
       navLink('/collector-control/runtime', '运行环境', active('collector-runtime.html')),
     ] : []
@@ -977,6 +978,8 @@ export function initializePrototype() {
     if (settingsTabs.includes(resolvedSettingsTab)) {
       $(`.settings-tabs .tab[data-tab="${resolvedSettingsTab}"]`)?.click()
     }
+    const telegramAccess = $('[data-od-id="telegram-platform-access"]')
+    if (telegramAccess) telegramAccess.hidden = !isCurrentUserAdmin()
     const requestedCollectorSitesTab = new URLSearchParams(window.location.search).get('view')
     if (['sites', 'access'].includes(requestedCollectorSitesTab)) {
       $(`.collector-site-tabs .tab[data-tab="${requestedCollectorSitesTab}"]`)?.click()
