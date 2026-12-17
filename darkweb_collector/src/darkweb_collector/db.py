@@ -13,7 +13,10 @@ from darkweb_collector.crawl_frontier import ensure_frontier_schema
 from darkweb_collector.detail_lifecycle import record_detail_write, reconcile_detail_owners, worker_alive
 from darkweb_collector.detail_artifacts import forum_artifact_payload, victim_artifact_payload
 from darkweb_collector.postgres_backend import connect_postgres
-from darkweb_collector.search_schema import REPORT_TIME, SEARCH_ORDER, SEVERITY_RANK, ensure_search_indexes, event_report_time
+from darkweb_collector.search_schema import (
+    DISCLOSURE_ORDER, DISCLOSURE_TIME, MISSING_DISCLOSURE_TIME, REPORT_TIME, SEARCH_ORDER,
+    SEVERITY_RANK, ensure_search_indexes, event_order, event_report_time, normalize_event_time,
+)
 from darkweb_collector.search_index import (
     SEARCH_EXPRESSION,
     ensure_keyword_index_schema,
@@ -717,10 +720,12 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
 
 
 def _ensure_intelligence_publication_schema(connection) -> None:
+    from darkweb_collector.ai_store import ensure_ai_schema
     from darkweb_collector.intelligence_changes import ensure_change_schema
     from darkweb_collector.incremental_intelligence import ensure_incremental_projection_schema
 
     ensure_change_schema(connection)
+    ensure_ai_schema(connection)
     ensure_incremental_projection_schema(connection)
     from darkweb_collector.collector_metrics import ensure_metrics_schema
     ensure_metrics_schema(connection)
@@ -1648,8 +1653,8 @@ def replace_normalized_intelligence_events(
             event_type, category, leak_type, title, attacker, victim, victim_key,
             industry, region, disclosure_time, severity, risk_score, source_url,
             detail_text, mirror_resources_json, screenshot_resources_json,
-            json_preview_url, risk_reasons_json, event_metadata_json, updated_at, report_time
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            json_preview_url, risk_reasons_json, event_metadata_json, updated_at, report_time, disclosure_sort_time
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
     batch = []
     batch_characters = 0
@@ -1682,6 +1687,7 @@ def replace_normalized_intelligence_events(
             row["event_metadata_json"],
             row["updated_at"],
             event_report_time(row),
+            normalize_event_time(row.get("disclosure_time")),
         )
         characters = sum(len(value) for value in values if isinstance(value, str))
         if batch and batch_characters + characters > 2 * 1024 * 1024:
@@ -1887,8 +1893,9 @@ def list_normalized_intelligence_events(
     query: str = "",
     sort: str = "latest",
     extra: tuple[str, Sequence[object]] = ("", ()),
+    disclosure_order: bool = False,
 ) -> list[dict]:
-    order_by = SEARCH_ORDER.get(sort)
+    order_by = (DISCLOSURE_ORDER if disclosure_order else SEARCH_ORDER).get(sort)
     if order_by is None:
         raise ValueError(f"unsupported normalized intelligence sort: {sort}")
     if offset < 0:
@@ -1905,7 +1912,7 @@ def list_normalized_intelligence_events(
                event_type, category, leak_type, title, attacker, victim, victim_key,
                industry, region, disclosure_time, severity, risk_score, source_url,
                detail_text, mirror_resources_json, screenshot_resources_json,
-               json_preview_url, risk_reasons_json, event_metadata_json, updated_at
+               json_preview_url, risk_reasons_json, event_metadata_json, updated_at, disclosure_sort_time
         FROM normalized_intelligence_events
         {where}
         ORDER BY {order_by}
@@ -1945,7 +1952,7 @@ def search_normalized_intelligence_events(
     recent_counts: dict[str, int] | None = None,
 ) -> dict:
     """Share an uncached substring scan between counts and a narrow page sort."""
-    if sort not in SEARCH_ORDER:
+    if sort not in DISCLOSURE_ORDER:
         raise ValueError(f"unsupported normalized intelligence sort: {sort}")
     limit = int(limit)
     if limit < 1:
@@ -1967,23 +1974,18 @@ def search_normalized_intelligence_events(
         page = min(page, max(1, (total + limit - 1) // limit))
         rows = list_normalized_intelligence_events(
             connection, event_type=event_type, query=query, sort=sort,
-            limit=limit, offset=(page - 1) * limit, extra=extra,
+            limit=limit, offset=(page - 1) * limit, extra=extra, disclosure_order=True,
         ) if total else []
         return {"rows": rows, "counts": counts, "recent_counts": recent_counts or {}, "page": page}
 
-    order = {
-        "latest": "missing_time ASC, report_time DESC, event_id DESC",
-        "oldest": "missing_time ASC, report_time ASC, event_id ASC",
-        "severity": "severity_rank DESC, risk_score DESC, missing_time ASC, report_time DESC, event_id DESC",
-        "risk": "risk_score DESC, missing_time ASC, report_time DESC, event_id DESC",
-    }[sort]
+    order = event_order(DISCLOSURE_TIME, "missing_time", "severity_rank")[sort]
     # Materialize only identifiers and small sort keys, not article bodies or JSON.
     # The LEFT JOIN retains the count row even when the selected category is empty.
     records = connection.execute(
         f"""
         WITH matches AS MATERIALIZED (
-            SELECT event_id, event_type, {REPORT_TIME} AS report_time,
-                   CASE WHEN report_time IS NULL OR report_time = '' THEN 1 ELSE 0 END AS missing_time,
+            SELECT event_id, event_type, {REPORT_TIME}, {DISCLOSURE_TIME},
+                   {MISSING_DISCLOSURE_TIME} AS missing_time,
                    {SEVERITY_RANK} AS severity_rank, risk_score
             FROM normalized_intelligence_events {where}
         ), totals AS (

@@ -51,6 +51,35 @@ npm run dev
 
 默认前端端口为 `5174`，开发代理会转发到 `127.0.0.1:8000`。
 
+## AI 情报问答与 Telegram 频道
+
+管理员进入「威胁情报 → AI 情报问答 → 模型设置」，先选「服务商」，再填该服务或地域签发的 API Key。界面会填入标准地址和协议。选择「获取模型」可读取该地址的实际目录，完整目录只有一个模型时自动填入，有多个时可选择。手填模式使用控制台的模型 ID 或部署名。保存后点「测试模型连接」验证该账号能否生成文本。HTTP 401 表示鉴权失败，切换服务或地域时需要填写对应密钥。
+
+| 接入方式 | 可选择的服务 | 配置要点 |
+| --- | --- | --- |
+| 国内官方 API | DeepSeek、阿里云百炼、智谱 GLM / Z.AI、Kimi、火山方舟、百度千帆、腾讯混元、MiniMax、阶跃星辰、小米 MiMo | 两个地域的密钥分开使用。百炼可粘贴控制台的工作空间专属地址读取目录，方舟支持手填推理接入点 ID。 |
+| 国际官方 API | OpenAI、Anthropic Claude、Google Gemini、xAI Grok、Mistral、Cohere、Perplexity | Claude 使用 Messages，Gemini 使用 generateContent。Perplexity 使用 Agent API 的 Responses 兼容端点，普通问答按模型 ID 请求。 |
+| 托管与网关 | Azure OpenAI API Key、OpenRouter、硅基流动、Groq、Together AI、Fireworks、Hugging Face、NVIDIA | Azure 先填实际资源的 `/openai/v1` 地址，然后填写部署名。Fireworks 目录列出官方公共无服务器模型，自有部署可手填。 |
+| 本地与自定义 | Ollama、vLLM、LM Studio、llama.cpp 或其他兼容服务 | 在「本地模型」选对应运行方式，按实际监听地址和已部署的模型配置。可连接自行托管的 Llama、Gemma、Qwen 等文本模型。需要鉴权的本地网关也可填 Key。 |
+
+公网检索默认关闭。OpenAI、DeepSeek、Claude、Grok、Mistral、Perplexity、OpenRouter、百炼、方舟、混元 TokenHub、MiniMax 和小米 MiMo 可按具体模型和地域使用服务端联网工具。Claude 和方舟还会读取厂商目录中明确返回的联网能力。智谱、Kimi 和千帆提供单独的官方搜索接口，使用时需要相应权益，费用按搜索服务规则计算。选择联网方式并保存后，可点「测试公网检索」验证。[百炼工作空间域名与模型目录](https://help.aliyun.com/zh/model-studio/list-models) · [Claude 网页搜索](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool) · [方舟模型目录](https://console.volcengine.com/ark/region%3Acn-beijing/docs/models-api)
+
+Exa 使用独立 Key，可与文本问答模型搭配。Gemini 在本系统通过 Exa 获取可用于多源报告的公网材料。OpenRouter 若在工作区强制开启网页搜索，需由管理员关闭该策略才能用于仅库内问答。[Gemini Grounding 使用条款](https://ai.google.dev/gemini-api/terms#grounding-with-google-search) · [OpenRouter 插件设置](https://openrouter.ai/docs/guides/features/plugins/overview)
+
+启用模型自带搜索或 Exa 后，可以为当次提问勾选「深度检索」。助手把主题拆为具体调查问题，分别查询公开通报、具名报道或当事方回应，再针对依据不足的问题补查。每题默认最多派发 32 次查询、另读 20 篇原文，可在「模型设置」调低。覆盖充分、补查没有新增或预算用完时会提前结束。进行中的深度问答可以点「停止本轮」，已发送的请求按服务商实际用量结算。
+
+来源面板显示每个调查问题对应的证据、公开原文中的时间记录、摘录与 PDF 物理页码。正文读取针对已引用的公开机构和研究出版物，其他材料保留其实际的检索摘要或原帖类型。调查未具名企业的泄露线索时，保留未具名状态，主体背景资料单列，不用隐私政策确认事件。采集时间筛选平台记录，公网核对还会查看此前披露与此后回应。
+
+同一会话中追问「继续深挖」或「内容量不够多」时，在主体、权限与查询范围相容的条件下，沿用既有证据及其编号，归并重复链接，并标明新增、更新和沿用数量。各服务商可报告的内部联网动作有所不同，检索详情分别记录实际派发和可核验的动作。
+
+DeepSeek 使用普通搜索寻找线索，再用深度思考复核。选择 DeepSeek 自带公网检索后，管理员可在「模型设置」调整「第二轮复核输出上限（token）」，默认 16,384，保存后对后续复核生效。Flash 联网工具按每一步推理应用该上限。服务明确返回输出截断时，系统只采用已完成回答中可核验的引用，其余公开链接只作为核验线索。若检索中断，页面会显示原因和已记录的动作。同一会话中如有匹配的历史报告，可点「查看上次报告」核对原文。
+
+在账号管理中授予「AI 情报问答」和该账号应使用的数据源权限。提问后可按证据编号打开平台记录或公网原文，在当前会话追问，并对已完成的回答生成 Word 报告。问答正文和报告的「研判结论」直接写明主体、行为及出处。各渠道命中数量和复核中断原因可在问答的「检索覆盖情况」及报告的「检索覆盖」中查看。
+
+询问某个威胁组织的整体情报时，助手按「基本信息」「组织背景」「主要活动」「攻击手法」整理材料，逐段标注来源。有相应依据时补充威胁影响和防范建议。用户可以指定栏目和顺序。询问单个事件或某条引用时，助手直接回答该问题。
+
+管理员可在「采集运营 → 站点管理 → 平台接入」添加 Telegram 公开频道。频道消息及已完成的图片 OCR 会进入社交监测、统一情报检索和有社交监测权限的 AI 问答。频道连接、采集与 OCR 的设置见[社交平台监测中的 Telegram](social-telegram.md)。
+
 ## Healthcheck 诊断入口
 
 直接访问 `/healthcheck` 打开后端提供的独立诊断页面，使用现有管理员账号登录后执行检查。常规前端菜单和模块中没有诊断入口；`/system-diagnostics` 页面已移除。结果可复制或下载为 JSON，无需绑定 AI 服务或安装额外客户端。
@@ -267,7 +296,7 @@ $env:DARKWEB_GITHUB_TOKEN_FILE = "C:\ProgramData\DarkWebThreatIntel\github-token
 
 ## 社交平台监测
 
-“社交平台监测”支持为监测对象设置企业别名、风险词和搜索词，定期发现 X/Facebook 已被公开搜索引擎收录的单帖，并保留原帖补全、去重、扫描状态和人工核验记录。它不使用账号池，也不宣称覆盖平台全站。来源和运行限制见 [社交平台监测说明](../darkweb_collector/SOCIAL_MONITORING.md)。
+打开「社交平台监测」即可检索 Telegram 消息。管理员可通过「管理频道」添加公开来源、配置连接或补采历史。X 和 Facebook 已暂停监测，原有配置和历史记录保留。详见[社交平台监测说明](../darkweb_collector/SOCIAL_MONITORING.md)。
 
 ## Tor 网桥
 

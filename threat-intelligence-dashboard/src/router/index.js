@@ -27,6 +27,12 @@ const routes = [
   screen('/login', 'Login', 'index.html', { public: true }),
   screen('/', 'Dashboard', 'dashboard.html'),
   screen('/intelligence', 'IntelligenceSearch', 'intelligence.html'),
+  {
+    path: '/ai-assistant',
+    name: 'AiAssistant',
+    component: () => import('@/views/AiAssistant.vue'),
+    meta: { layout: 'prototype-vue', breadcrumb: ['威胁情报', 'AI 情报问答'] },
+  },
   screen('/ransomware', 'Ransomware', 'ransomware.html'),
   screen('/ransomware/:eventId', 'RansomwareDetail', 'ransomware-detail.html'),
   screen('/data-leak', 'DataLeak', 'data-leak.html'),
@@ -44,6 +50,13 @@ const routes = [
   { path: '/collector-control/overview', name: 'CollectorOverview', component: CollectorOverview, meta: { layout: 'prototype-vue' } },
   { path: '/collector-control/tasks', name: 'CollectorTasks', component: CollectorOverview, meta: { layout: 'prototype-vue' } },
   screen('/collector-control/sites', 'CollectorSites', 'collector-sites.html'),
+  {
+    path: '/collector-control/sites/telegram',
+    name: 'TelegramAccess',
+    component: () => import('@/components/social/TelegramPanel.vue'),
+    props: { manageSources: true },
+    meta: { adminOnly: true, layout: 'prototype-vue' },
+  },
   screen('/collector-control/sync', 'CollectorSync', 'collector-sync.html'),
   screen('/collector-control/runtime', 'CollectorRuntime', 'collector-runtime.html'),
   screen('/collector-control/failures', 'CollectorFailures', 'collector-failures.html'),
@@ -76,6 +89,7 @@ const router = createRouter({
 
 const PATH_MODULES = [
   ['/intelligence', MODULE_KEYS.INTELLIGENCE_SEARCH],
+  ['/ai-assistant', MODULE_KEYS.AI_ASSISTANT],
   ['/ransomware', MODULE_KEYS.RANSOMWARE],
   ['/data-leak', MODULE_KEYS.DATA_LEAK],
   ['/vulnerability-alerts', MODULE_KEYS.VULNERABILITY_ALERTS],

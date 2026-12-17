@@ -1,0 +1,4 @@
+-r requirements.txt
+rapidocr==3.10.0
+onnxruntime>=1.23,<2
+Pillow>=11,<13

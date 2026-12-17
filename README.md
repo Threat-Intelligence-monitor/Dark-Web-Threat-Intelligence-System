@@ -88,6 +88,6 @@ bash darkweb_collector/scripts/start_all_services_wsl.sh start
 
 - [安装、更新与运维](docs/USAGE.md)
 - [数据库与镜像迁移](darkweb_collector/DATA_MIGRATION.md)
-- [社交平台公开线索监测](darkweb_collector/SOCIAL_MONITORING.md)
+- [Telegram 频道监测](darkweb_collector/SOCIAL_MONITORING.md)
 - [代码监测误报处理](CODE_MONITORING_FALSE_POSITIVE_PLAYBOOK.md)
 - [更新记录](CHANGELOG.md) · [第三方许可](THIRD_PARTY_NOTICES.md)

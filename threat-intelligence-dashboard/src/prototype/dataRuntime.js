@@ -1,6 +1,8 @@
 import countryCentroidsJson from 'world-countries-centroids/dist/countries.geojson?raw'
 import { createRemoteBrowserStream } from '@/utils/remoteBrowserStream'
 import { shouldRenderResourceAsHtml, shouldRenderResourceAsImage } from '@/prototype/resourceRendering'
+import { hasModuleAccess } from '@/composables/useAuth'
+import { MODULE_KEYS } from '@/config/permissions'
 
 const COUNTRY_COORDINATES = JSON.parse(countryCentroidsJson).features.reduce((coordinates, feature) => {
   const code = feature.properties.ISO
@@ -179,17 +181,16 @@ function excerpt(value, limit = 260) {
   return `${text.slice(0, limit).trimEnd()}…`
 }
 
-function relativeTime(value) {
-  const timestamp = parseTimestamp(value)
+function relativeTime(timestamp) {
   if (!Number.isFinite(timestamp)) return '时间未提供'
-  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000))
-  if (minutes < 1) return '刚刚更新'
+  const minutes = Math.floor((Date.now() - timestamp) / 60000)
+  if (minutes < 0) return ''
+  if (minutes < 1) return '刚刚披露'
   if (minutes < 60) return `${minutes} 分钟前`
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours} 小时前`
   const days = Math.floor(hours / 24)
-  if (days < 30) return `${days} 天前`
-  return formatDate(value, false)
+  return days < 30 ? `${days} 天前` : ''
 }
 
 function severityOf(item) {
@@ -208,6 +209,7 @@ function severityLabel(value) {
 
 function eventType(item) {
   const value = String(item?.normalized_event_type || item?.event_type || item?.raw_source_type || '').toLowerCase()
+  if (value === 'telegram' || value === 'telegram_messages') return 'telegram'
   if (item?.cveId || item?.cve_id || value.includes('vulnerab')) return 'vulnerability'
   if (value.includes('ransom') || value === 'victim') return 'ransomware'
   if (value.includes('leak') || value === 'forum') return 'data-leak'
@@ -215,7 +217,7 @@ function eventType(item) {
 }
 
 function eventTypeLabel(type) {
-  return { vulnerability: '漏洞', ransomware: '勒索', 'data-leak': '数据泄露' }[type] || '情报'
+  return { vulnerability: '漏洞', ransomware: '勒索', 'data-leak': '数据泄露', telegram: 'Telegram' }[type] || '情报'
 }
 
 function detailHref(item) {
@@ -224,6 +226,7 @@ function detailHref(item) {
   if (type === 'vulnerability') return `/vulnerability-alerts/${id}`
   if (type === 'ransomware') return `/ransomware/${id}`
   if (type === 'data-leak') return `/data-leak/${id}`
+  if (type === 'telegram') return `/social-monitoring?${new URLSearchParams({ platform: 'telegram', message: String(item.sourceRecordId || String(item.id).replace(/^telegram:/, '')) })}`
   return `/event/${id}`
 }
 
@@ -390,6 +393,7 @@ function replaceFilterOptions(root, selector, placeholder, entries) {
 
 function formatFullDate(value, withTime = false) {
   if (!value) return '—'
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return String(value)
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
   return new Intl.DateTimeFormat('zh-CN', {
@@ -1099,20 +1103,26 @@ function renderIntelligenceItems(root, events, counts = null) {
   const rows = events.map((item) => {
     const row = template.cloneNode(true)
     const type = eventType(item)
-    const severity = severityOf(item)
-    const eventTime = item.updatedTimeRaw || item.updated_time_raw || item.disclosureTimeRaw || item.disclosure_time_raw || item.disclosure_time || ''
+    const telegram = type === 'telegram'
+    const severity = telegram ? '' : severityOf(item)
+    const rawTime = item.disclosureTimeRaw || item.disclosure_time_raw || item.disclosure_time || ''
+    const eventTime = item.disclosureTimeUtc ?? rawTime
+    const timestamp = parseTimestamp(eventTime)
+    const dateOnly = Boolean(rawTime) && !/\d:\d/.test(rawTime)
     row.hidden = false
     row.dataset.category = type
     row.dataset.severity = severity
     row.dataset.industry = item.industry || ''
     row.dataset.status = item.is_exploited || item.isExploited ? 'exploited' : 'new'
-    row.dataset.date = String(Date.parse(eventTime) || 0)
+    row.dataset.date = String(Number.isFinite(timestamp) ? timestamp : 0)
     row.dataset.severityRank = String({ critical: 4, high: 3, medium: 2, low: 1 }[severity] || 0)
     const thumb = query(row, '.intel-result-thumb')
     if (thumb) {
       const thumbType = type === 'data-leak' ? 'leak' : type
       thumb.className = `intel-result-thumb thumb-${thumbType}`
-      thumb.innerHTML = type === 'vulnerability'
+      thumb.innerHTML = telegram
+        ? '<svg viewBox="0 0 24 24" fill="none"><path d="M21 4 3 11l7 2.5L17 8l-5 7 6 5 3-16Z" stroke-linejoin="round"/></svg>'
+        : type === 'vulnerability'
         ? '<svg viewBox="0 0 24 24" fill="none"><rect x="7" y="6" width="10" height="13" rx="4"/><path d="M9 6V4m6 2V4M4 10h3m10 0h3M4 15h3m10 0h3M9 12h6m-6 3h6"/></svg>'
         : type === 'ransomware'
           ? '<svg viewBox="0 0 24 24" fill="none"><path d="M6.5 3.5h7l4 4V20h-11Z"/><path d="M13.5 3.5V8h4"/><rect x="9" y="12" width="6.5" height="5.5" rx="1.2"/><path d="M10.6 12v-1a1.65 1.65 0 0 1 3.3 0v1M12.25 14.2v1.2"/></svg>'
@@ -1120,14 +1130,28 @@ function renderIntelligenceItems(root, events, counts = null) {
     }
     const time = query(row, 'time')
     if (time) {
-      time.textContent = formatDate(eventTime)
-      if (eventTime) time.dateTime = new Date(eventTime).toISOString()
-      else time.removeAttribute('datetime')
+      if (Number.isFinite(timestamp)) {
+        const isoTime = new Date(timestamp).toISOString()
+        time.dateTime = dateOnly ? isoTime.slice(0, 10) : isoTime
+        time.textContent = formatFullDate(time.dateTime, !dateOnly)
+      } else {
+        time.textContent = '—'
+        time.removeAttribute('datetime')
+      }
     }
     const relative = queryAll(row, '.intel-result-meta > span').find((node) => !node.classList.contains('badge'))
-    if (relative) relative.textContent = relativeTime(eventTime)
+    if (relative) {
+      const label = dateOnly && Number.isFinite(timestamp) ? '' : relativeTime(timestamp)
+      relative.hidden = !label
+      relative.textContent = label
+    }
     const badges = queryAll(row, '.intel-result-meta .badge')
-    if (badges[0]) badges[0].textContent = severityLabel(severity)
+    if (badges[0]) {
+      if (telegram) {
+        badges[0].className = 'badge'
+        badges[0].textContent = item.reviewStatus === 'relevant' ? '相关线索' : '待核验'
+      } else badges[0].textContent = severityLabel(severity)
+    }
     if (badges[1]) badges[1].textContent = eventTypeLabel(type)
     const title = query(row, 'h2 a')
     if (title) {
@@ -1138,8 +1162,13 @@ function renderIntelligenceItems(root, events, counts = null) {
     }
     setText(row, 'p', excerpt(item.summary || item.detail_text, 260) || '暂无摘要')
     const context = queryAll(row, '.intel-result-context > *')
-    const values = [item.attacker || item.vendor || item.source, item.cveId || item.cve_id || item.category, item.industry, item.region || item.country]
-    context.forEach((node, index) => { node.textContent = values[index] || '—' })
+    const values = telegram
+      ? [item.sourceSite, item.sourceUsername && `@${item.sourceUsername}`, item.category, item.searchMatch === 'ocr' ? '图片文字命中' : '']
+      : [item.attacker || item.vendor || item.source, item.cveId || item.cve_id || item.category, item.industry, item.region || item.country]
+    context.forEach((node, index) => {
+      node.textContent = values[index] || '—'
+      node.hidden = telegram && !values[index]
+    })
     return row
   })
   list.replaceChildren(...rows)
@@ -1149,8 +1178,9 @@ function renderIntelligenceItems(root, events, counts = null) {
     ransomware: rows.filter((row) => row.dataset.category === 'ransomware').length,
     'data-leak': rows.filter((row) => row.dataset.category === 'data-leak').length,
     vulnerability: rows.filter((row) => row.dataset.category === 'vulnerability').length,
+    telegram: rows.filter((row) => row.dataset.category === 'telegram').length,
   }
-  for (const type of ['all', 'ransomware', 'data-leak', 'vulnerability']) {
+  for (const type of ['all', 'ransomware', 'data-leak', 'vulnerability', 'telegram']) {
     setText(root, `.intel-result-tabs [data-tab="${type}"] b`, Number(resolvedCounts[type] || 0))
   }
   setText(root, '[data-intel-total]', Number(resolvedCounts.all || 0))
@@ -1212,7 +1242,12 @@ async function hydrateIntelligence(root, { background = false } = {}) {
   const locationParameters = new URLSearchParams(window.location.search)
   const searchQuery = locationParameters.get('q')?.trim() || ''
   const requestedPage = Math.max(1, Number(locationParameters.get('page') || 1) || 1)
-  const requestedType = ['ransomware', 'data-leak', 'vulnerability'].includes(locationParameters.get('type'))
+  const types = ['ransomware', 'data-leak', 'vulnerability']
+  const canReadTelegram = hasModuleAccess(MODULE_KEYS.SOCIAL_MONITORING)
+  if (canReadTelegram) types.push('telegram')
+  const telegramTab = query(root, '.intel-result-tabs [data-tab="telegram"]')
+  if (telegramTab) telegramTab.hidden = !canReadTelegram
+  const requestedType = types.includes(locationParameters.get('type'))
     ? locationParameters.get('type')
     : 'all'
   const requestedSort = ['oldest', 'severity'].includes(locationParameters.get('sort'))
@@ -2387,6 +2422,9 @@ function configureSourceAccess(root, config) {
         image.addEventListener('load', () => {
           if (query(slot, 'img') !== image) return
           image.hidden = false
+          slot.tabIndex = 0
+          slot.setAttribute('role', 'region')
+          slot.setAttribute('aria-label', '镜像预览')
           figure.dataset.resourceState = 'ready'
           figure.setAttribute('aria-busy', 'false')
           status.textContent = message
@@ -2418,7 +2456,7 @@ function configureSourceAccess(root, config) {
     setText(figure, 'figcaption strong', mirror?.label || '—')
     setText(figure, 'figcaption span', normalized.length ? `${normalized.length} 个资源引用${missing + failed ? `，${missing + failed} 个不可用` : ''}` : '—')
     setText(figure, 'figcaption code', '')
-    setText(figure, '.mirror-frame-bar time', formatDate(fetchedAt))
+    setText(figure, '.mirror-frame-bar time', formatFullDate(fetchedAt, true))
   }
   renderResources()
   section.hidden = !directSource && !normalized.length
@@ -2886,6 +2924,8 @@ async function hydrateIncidentDetail(root, state, file, id) {
   const endpoint = vulnerability ? `/api/vulnerabilities/${encodeURIComponent(id)}` : `/api/events/${encodeURIComponent(id)}`
   const detail = await requestJson(endpoint)
   state.incidentDetail = detail
+  const disclosureTime = formatFullDate(detail.disclosure_time_raw || detail.disclosure_time, true)
+  const collectedAt = detail.updated_time_raw || detail.updated_time
   const riskLines = [...new Set(detailRiskLines(detail))]
   const referenceResources = normalizedResourceList(
     detail.reference_urls,
@@ -2914,13 +2954,13 @@ async function hydrateIncidentDetail(root, state, file, id) {
     bindDetailBase(root, detail, [
       ['风险等级', severityLabel(severityOf(detail))],
       ['来源', detail.source || detail.raw_source_type_label || '—'],
-      ['披露时间', formatDate(detail.disclosure_time)],
+      ['披露时间', disclosureTime],
       ['风险评分', detail.risk_score != null ? `${number(detail.risk_score)} / 100` : '—'],
     ], [])
     setDefinitionPairs(query(root, '[data-od-id="detail-key-information"] .definition-grid'), [
       { label: '事件类型', value: eventTypeLabel(eventType(detail)) },
       { label: '来源', value: detail.source || detail.raw_source_type_label },
-      { label: '披露时间', value: formatFullDate(detail.disclosure_time) },
+      { label: '披露时间', value: disclosureTime },
       { label: '地区', value: detail.region || detail.country },
       { label: '所属行业', value: detail.industry },
       { label: '关联对象', value: detail.victim || detail.vendor || detail.product || detail.attacker },
@@ -2951,7 +2991,7 @@ async function hydrateIncidentDetail(root, state, file, id) {
       ['风险评分', detail.risk_score != null ? `${number(detail.risk_score)} / 100` : '—', '接口评分'],
       ['在野利用', detail.is_exploited ? '已确认' : '未确认', '公开情报记录'],
       ['受影响版本', affectedVersions.length ? `${affectedVersions.length} 项` : '未提供', ''],
-      ['披露时间', formatDate(detail.disclosure_time), detail.source || '公开源'],
+      ['披露时间', disclosureTime, detail.source || '公开源'],
     ])
     setDefinitionPairs(query(root, '[data-od-id="vulnerability-affected-scope"] .definition-grid'), [
       { label: '厂商', value: detail.vendor },
@@ -2982,7 +3022,7 @@ async function hydrateIncidentDetail(root, state, file, id) {
     })))
     configureSourceAccess(root, {
       sectionId: 'vulnerability-sources', openId: 'vulnerability-open-source', viewId: 'vulnerability-view-mirror', downloadId: 'vulnerability-download-mirror',
-      sourceUrl, resources: referenceResources, fetchedAt: detail.updated_time || detail.disclosure_time,
+      sourceUrl, resources: referenceResources, fetchedAt: collectedAt,
     })
     hideDetailRail(root, 'vulnerability-action-rail')
     return
@@ -2993,11 +3033,11 @@ async function hydrateIncidentDetail(root, state, file, id) {
       ['行动阶段', detail.category || detail.leak_type || '已披露'],
       ['团伙', detail.attacker || '未标注'],
       ['可信度', detail.confidence_score != null ? `${number(detail.confidence_score)} / 100` : '未提供'],
-      ['披露时间', formatDate(detail.disclosure_time)],
+      ['披露时间', disclosureTime],
     ], [
       ['受害地区', detail.region || detail.country || '—', detail.industry || '—'],
       ['样本证据', number(detail.sample_link_count || detail.sample_links?.length || 0), detail.has_sample_evidence ? '已记录' : '未记录'],
-      ['首次披露', formatDate(detail.disclosure_time), detail.source || '泄露站点'],
+      ['首次披露', disclosureTime, detail.source || '泄露站点'],
       ['风险评分', detail.risk_score != null ? `${number(detail.risk_score)} / 100` : '—', '接口评分'],
     ])
     setDefinitionPairs(query(root, '[data-od-id="ransomware-victim-profile"] .definition-grid'), [
@@ -3005,14 +3045,14 @@ async function hydrateIncidentDetail(root, state, file, id) {
       { label: '所属行业', value: detail.industry },
       { label: '勒索团伙', value: detail.attacker },
       { label: '披露来源', value: detail.source || detail.raw_source_type_label },
-      { label: '披露时间', value: formatFullDate(detail.disclosure_time) },
+      { label: '披露时间', value: disclosureTime },
       { label: '公开状态', value: detail.category || detail.leak_type },
     ])
     setDetailSection(root, 'ransomware-attack-chain', false)
     setDetailSection(root, 'ransomware-artifacts', false)
     configureSourceAccess(root, {
       sectionId: 'ransomware-evidence', openId: 'ransomware-open-source', viewId: 'ransomware-view-mirror', downloadId: 'ransomware-download-mirror',
-      sourceUrl, resources: referenceResources, fetchedAt: detail.updated_time || detail.disclosure_time,
+      sourceUrl, resources: referenceResources, fetchedAt: collectedAt,
     })
     hideDetailRail(root, 'ransomware-action-rail')
     return
@@ -3026,14 +3066,14 @@ async function hydrateIncidentDetail(root, state, file, id) {
   ], [
     ['来源可信度', detail.confidence_score != null ? `${number(detail.confidence_score)} / 100` : '—', '接口评分'],
     ['风险依据', number(riskLines.length), '结构化依据'],
-    ['披露时间', formatDate(detail.disclosure_time), detail.source || '公开源'],
+    ['披露时间', disclosureTime, detail.source || '公开源'],
     ['影响实体', detail.victim || '未确认', detail.industry || '—'],
   ])
   setDefinitionPairs(query(root, '[data-od-id="data-leak-source-chain"] .definition-grid'), [
     { label: '来源通道', value: detail.source || detail.raw_source_type_label },
     { label: '发布者', value: detail.attacker },
     { label: '泄露类型', value: detail.leak_type || detail.category },
-    { label: '采集时间', value: formatFullDate(detail.updated_time || detail.disclosure_time) },
+    { label: '采集时间', value: formatFullDate(collectedAt, true) },
     { label: '影响对象', value: detail.victim },
     { label: '样本证据', value: detail.has_sample_evidence ? `${number(detail.sample_link_count || detail.sample_links?.length)} 个` : '未提供' },
   ])
@@ -3042,7 +3082,7 @@ async function hydrateIncidentDetail(root, state, file, id) {
   setDetailSection(root, 'data-leak-dedup', false)
   configureSourceAccess(root, {
     sectionId: 'data-leak-mirror-evidence', openId: 'data-leak-open-source', viewId: 'data-leak-view-mirror', downloadId: 'data-leak-download-mirror',
-    sourceUrl, resources: referenceResources, fetchedAt: detail.updated_time || detail.disclosure_time,
+    sourceUrl, resources: referenceResources, fetchedAt: collectedAt,
   })
   hideDetailRail(root, 'data-leak-action-rail')
 }

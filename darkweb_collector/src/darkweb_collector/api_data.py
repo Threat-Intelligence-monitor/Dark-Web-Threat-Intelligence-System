@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import darkweb_collector.monitoring_rules as monitoring_rules_module
+from darkweb_collector import telegram_monitoring
 from darkweb_collector.adapters.registry import ADAPTERS
 from darkweb_collector.config import get_site_config, load_site_configs
 from darkweb_collector.crawl_frontier import frontier_counts, list_page_cursors
@@ -62,6 +63,11 @@ from darkweb_collector.normalized_intelligence import (
 from darkweb_collector.normalization_runtime import get_normalization_runtime_status
 from darkweb_collector.queueing import queue_for_detail, queue_for_seed
 from darkweb_collector.search_schema import SEARCH_ORDER, event_report_time
+from darkweb_collector.search_index import keyword_index_ready
+from darkweb_collector.telegram_search import (
+    build_telegram_intelligence_detail, mixed_telegram_scope, search_mixed_events,
+    search_telegram_evidence, telegram_intelligence_item,
+)
 from darkweb_collector.runtime import active_release_config, default_db_path, output_root, project_root
 from darkweb_collector.site_auth import site_auth_readiness, site_display_name
 from darkweb_collector.utils import safe_stem
@@ -613,6 +619,7 @@ EVENT_SEARCH_TYPES = {
     "ransomware": "ransomware",
     "data-leak": "data_leak",
     "vulnerability": "vulnerability",
+    "telegram": "telegram",
 }
 
 _SEARCH_CACHE_TTL = 15.0
@@ -656,12 +663,15 @@ def build_event_search_payload(
     types: tuple[str, ...] = (),
     days: int | None = None,
     filters: dict[str, str | int | None] | None = None,
+    include_telegram: bool = False,
     timings: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     started = monotonic()
     if timings is None:
         timings = {}
     database_event_type = EVENT_SEARCH_TYPES[event_type]
+    if not include_telegram and (database_event_type == "telegram" or "telegram" in types):
+        raise ValueError("Telegram search requires social monitoring access")
     now = _now_utc().replace(microsecond=0)
     # Pages that share cached statistics must use the same rolling cutoff.
     statistics_time = now - timedelta(seconds=now.second % _SEARCH_CACHE_TTL)
@@ -674,15 +684,19 @@ def build_event_search_payload(
         timings["connection"] = (monotonic() - started) * 1000
         phase = monotonic()
         identity = getattr(connection, "cache_identity", None)
+        if include_telegram:
+            telegram_monitoring._schema(connection)
         # Keep the revision, counts and page within the same database snapshot.
         begin = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" if identity and identity[0] == "postgresql" else "BEGIN"
         connection.execute(begin)
         state = get_normalized_intelligence_cache_state(connection)
+        telegram_scope = mixed_telegram_scope(connection, query=query, types=types, filters=filters or {},
+                                              since=since) if include_telegram else None
         timings["revision"] = (monotonic() - phase) * 1000
         counts_key = (
             identity, state["source_signature"], state["refreshed_at"], state["event_count"],
-            query, types, since, recent_since, tuple(sorted((filters or {}).items())),
-        ) if identity and state else None
+            query, types, since, recent_since, tuple(sorted((filters or {}).items())), include_telegram,
+        ) if identity and state and telegram_scope is None else None
         page_key = (counts_key, event_type, sort, page, page_size) if counts_key else None
         cached = _search_cache_get(_SEARCH_PAGE_CACHE, page_key)
         if cached is not None:
@@ -691,35 +705,47 @@ def build_event_search_payload(
             return cached
         phase = monotonic()
         cached_counts, cached_recent = _search_cache_get(_SEARCH_COUNTS_CACHE, counts_key) or (None, None)
-        result = search_normalized_intelligence_events(
-            connection, event_type=database_event_type, query=query, sort=sort,
-            limit=page_size, page=page, types=types, since=since, filters=filters,
-            counts=cached_counts, recent_counts=cached_recent, recent_since=recent_since,
-        )
+        if telegram_scope is not None:
+            result = search_mixed_events(
+                connection, telegram_scope=telegram_scope, query=query, event_type=database_event_type,
+                types=types, since=since, filters=filters or {}, recent_since=recent_since,
+                page=page, page_size=page_size, sort=sort, indexed=bool(query and keyword_index_ready(connection)),
+            )
+        else:
+            result = search_normalized_intelligence_events(
+                connection, event_type=database_event_type, query=query, sort=sort,
+                limit=page_size, page=page, types=types, since=since, filters=filters,
+                counts=cached_counts, recent_counts=cached_recent, recent_since=recent_since,
+            )
         timings["query"] = (monotonic() - phase) * 1000
         timings.update(result.get("timings", {}))
         database_counts = result["counts"]
         recent_counts = result["recent_counts"]
         _search_cache_put(_SEARCH_COUNTS_CACHE, counts_key, (database_counts, recent_counts))
-        counts = {
-            "ransomware": int(database_counts.get("ransomware") or 0),
-            "data-leak": int(database_counts.get("data_leak") or 0),
-            "vulnerability": int(database_counts.get("vulnerability") or 0),
-        }
+        allowed_types = {key: kind for key, kind in EVENT_SEARCH_TYPES.items()
+                         if kind and (kind != "telegram" or include_telegram)}
+        counts = {key: int(database_counts.get(kind) or 0) for key, kind in allowed_types.items()}
         counts["all"] = sum(counts.values())
         total = counts[event_type]
         stats_types = (database_event_type,) if database_event_type else (
-            types or tuple(kind for kind in EVENT_SEARCH_TYPES.values() if kind)
+            types or tuple(allowed_types.values())
         )
         type_counts = {kind: database_counts.get(kind, 0) for kind in stats_types}
         recent_by_type = {kind: recent_counts.get(kind, 0) for kind in stats_types}
         page_count = max(1, (total + page_size - 1) // page_size)
         normalized_page = result["page"]
         phase = monotonic()
-        normalized_events = [_hydrate_event_row(row) for row in result["rows"]]
+        items = []
+        for row in result["rows"]:
+            if "event_id" in row:
+                item = normalized_event_to_list_item(_hydrate_event_row(row))
+                item["disclosureTimeUtc"] = row["disclosure_sort_time"]
+            else:
+                item = telegram_intelligence_item(row, query)
+            items.append(item)
 
     payload = {
-        "items": [normalized_event_to_list_item(item) for item in normalized_events],
+        "items": items,
         "total": total,
         "page": normalized_page,
         "page_size": page_size,
@@ -733,7 +759,7 @@ def build_event_search_payload(
         "typeCounts": type_counts,
         "recent24h": sum(recent_by_type.values()),
         "recent24hByType": recent_by_type,
-        "revision": f"{state['source_signature']}:{state['refreshed_at']}" if state else "",
+        "revision": f"{state['source_signature']}:{state['refreshed_at']}" if state and telegram_scope is None else "",
     }
     _search_cache_put(_SEARCH_PAGE_CACHE, page_key, payload)
     timings["hydrate"] = (monotonic() - phase) * 1000
